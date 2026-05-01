@@ -95,9 +95,16 @@ public final class NativeHeap {
         this.buffers.clear();
     }
 
+    // Tag synthetic handles with bit 32 so they cannot collide with small VBO
+    // byte-offsets (always < 2^31, typically < 2^16). The obfuscated client
+    // treats the long opaquely, so any value above 2^32 is fine — at the
+    // jaggl.OpenGL boundary we test for the tag and route synthetic handles
+    // to lookupBuffer / VBO offsets to LWJGL's long-overload directly.
+    private static final long SYNTHETIC_TAG = 0x100000000L;
+
     final synchronized long getBufferAddress(int id) {
         ByteBuffer buf = this.buffers.get(id);
-        return buf == null ? 0L : ((long) id) & 0xFFFFFFFFL;
+        return buf == null ? 0L : (((long) id) & 0xFFFFFFFFL) | SYNTHETIC_TAG;
     }
 
     final synchronized void deallocateBuffer(int id) {
@@ -111,6 +118,10 @@ public final class NativeHeap {
      * LWJGL's ByteBuffer-accepting overloads.
      */
     public static ByteBuffer lookupBuffer(long syntheticAddress) {
+        // Reject untagged longs immediately so VBO byte-offsets (which can
+        // legitimately collide with small int IDs) are not misinterpreted as
+        // synthetic handles.
+        if ((syntheticAddress & SYNTHETIC_TAG) == 0L) return null;
         int id = (int) (syntheticAddress & 0xFFFFFFFFL);
         return GLOBAL_BUFFERS.get(id);
     }
