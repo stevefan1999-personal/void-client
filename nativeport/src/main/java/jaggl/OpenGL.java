@@ -433,9 +433,11 @@ public class OpenGL {
 
   public final void swapBuffers() {
     if (cheerpJMode) {
-      // Display.update() = swapBuffers + processMessages. processMessages is
-      // safe under CheerpJ; X11 events are intercepted into AWT events.
-      try { Display.swapBuffers(); } catch (Throwable ignored) {}
+      // Display.update() = swapBuffers + processMessages. processMessages
+      // is required so the LWJGL input system (Mouse / Keyboard) sees X11
+      // events that CheerpJ injects from <canvas> events. Without it,
+      // Mouse.next() returns nothing and drag is dead.
+      try { Display.update(); } catch (Throwable ignored) {}
       return;
     }
     if (glCanvas == null) return;

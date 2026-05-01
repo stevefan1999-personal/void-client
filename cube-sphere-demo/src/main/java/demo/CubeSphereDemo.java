@@ -323,9 +323,17 @@ public final class CubeSphereDemo {
     OpenGL.glEnd();
   }
 
+  private static long animStartNanos = System.nanoTime();
+
   private static void drawCube(float cx, float cy, float cz) {
     OpenGL.glPushMatrix();
     OpenGL.glTranslatef(cx, cy, cz);
+    // Spin: 45°/s yaw, 30°/s pitch, 15°/s roll. Animation independent of
+    // the orbiting camera so dragging does not freeze the spin.
+    float t = (System.nanoTime() - animStartNanos) * 1e-9f;
+    OpenGL.glRotatef(t * 45.0f, 0, 1, 0);
+    OpenGL.glRotatef(t * 30.0f, 1, 0, 0);
+    OpenGL.glRotatef(t * 15.0f, 0, 0, 1);
     if (wireframe) {
       // Emit cube edges as GL_LINES. gl4es under CheerpJ ignores
       // glPolygonMode(GL_LINE) because WebGL ES 2.0 has no polygon-fill
