@@ -481,13 +481,22 @@ public class OpenGL {
     }
   }
 
+  // Texture-upload methods accept a null pixel pointer (legal in GL — allocates storage
+  // with no initial data). Wrapping a null array would NPE in Buffer.wrap; route nulls
+  // straight to LWJGL's null-accepting overload.
   public static final void glTexImage1Dub(int var0, int var1, int var2, int var3, int var4, int var5, int var6, byte[] var7, int var8) {
-    ByteBuffer bb = (ByteBuffer) ByteBuffer.wrap(var7).position(var8);
-    GL11.glTexImage1D(var0, var1, var2, var3, var4, var5, var6, bb);
+    if (var7 == null) {
+      GL11.glTexImage1D(var0, var1, var2, var3, var4, var5, var6, (ByteBuffer) null);
+    } else {
+      ByteBuffer bb = (ByteBuffer) ByteBuffer.wrap(var7).position(var8);
+      GL11.glTexImage1D(var0, var1, var2, var3, var4, var5, var6, bb);
+    }
   }
 
   public static final void glTexImage2Df(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, float[] var8, int var9) {
-    if (var9 == 0) {
+    if (var8 == null) {
+      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, (FloatBuffer) null);
+    } else if (var9 == 0) {
       GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, var8);
     } else {
       FloatBuffer fb = (FloatBuffer) FloatBuffer.wrap(var8).position(var9);
@@ -495,7 +504,9 @@ public class OpenGL {
     }
   }
   public static final void glTexImage2Di(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, int[] var8, int var9) {
-    if (var9 == 0) {
+    if (var8 == null) {
+      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, (IntBuffer) null);
+    } else if (var9 == 0) {
       GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, var8);
     } else {
       IntBuffer ib = (IntBuffer) IntBuffer.wrap(var8).position(var9);
@@ -503,24 +514,35 @@ public class OpenGL {
     }
   }
   public static final void glTexImage2Dub(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, byte[] var8, int var9) {
-    ByteBuffer bb = (ByteBuffer) ByteBuffer.wrap(var8).position(var9);
-    GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, bb);
+    if (var8 == null) {
+      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, (ByteBuffer) null);
+    } else {
+      ByteBuffer bb = (ByteBuffer) ByteBuffer.wrap(var8).position(var9);
+      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, bb);
+    }
   }
 
   public static final void glTexImage3Dub(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, int var8, byte[] var9, int var10) {
-    ByteBuffer bb = (ByteBuffer) ByteBuffer.wrap(var9).position(var10);
-    GL12.glTexImage3D(var0, var1, var2, var3, var4, var5, var6, var7, var8, bb);
+    if (var9 == null) {
+      GL12.glTexImage3D(var0, var1, var2, var3, var4, var5, var6, var7, var8, (ByteBuffer) null);
+    } else {
+      ByteBuffer bb = (ByteBuffer) ByteBuffer.wrap(var9).position(var10);
+      GL12.glTexImage3D(var0, var1, var2, var3, var4, var5, var6, var7, var8, bb);
+    }
   }
 
   public static final void glTexSubImage2Df(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, float[] var8, int var9) {
+    if (var8 == null) return;
     FloatBuffer fb = (FloatBuffer) FloatBuffer.wrap(var8).position(var9);
     GL11.glTexSubImage2D(var0, var1, var2, var3, var4, var5, var6, var7, fb);
   }
   public static final void glTexSubImage2Di(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, int[] var8, int var9) {
+    if (var8 == null) return;
     IntBuffer ib = (IntBuffer) IntBuffer.wrap(var8).position(var9);
     GL11.glTexSubImage2D(var0, var1, var2, var3, var4, var5, var6, var7, ib);
   }
   public static final void glTexSubImage2Dub(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, byte[] var8, int var9) {
+    if (var8 == null) return;
     ByteBuffer bb = (ByteBuffer) ByteBuffer.wrap(var8).position(var9);
     GL11.glTexSubImage2D(var0, var1, var2, var3, var4, var5, var6, var7, bb);
   }
