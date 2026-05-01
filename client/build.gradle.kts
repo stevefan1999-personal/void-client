@@ -11,7 +11,7 @@ repositories {
 }
 
 dependencies {
-    implementation(files("../libs/clientlibs.jar"))
+    implementation(project(":nativeport"))
 }
 
 java {
@@ -36,7 +36,16 @@ application {
 tasks.shadowJar {
     archiveBaseName.set("void-client")
     archiveClassifier.set("")
-    minimize()
+    // Bundle LWJGL natives so the fat jar runs without external native libs.
+    // Keep their META-INF/native-image directories merged.
+    mergeServiceFiles()
+    minimize {
+        // Don't dead-strip LWJGL or JOrbis — they're called via reflection / native bridges
+        // and shadowJar's reachability scan does not see those edges.
+        exclude(dependency("org.lwjgl:.*:.*"))
+        exclude(dependency("org.lwjglx:.*:.*"))
+        exclude(dependency("org.jcraft:jorbis:.*"))
+    }
 }
 
 // Must be a 32-bit jre - ideally with jlink
