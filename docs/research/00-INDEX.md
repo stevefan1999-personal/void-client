@@ -15,6 +15,10 @@ Per-binary reverse-engineering writeups. Each file documents one native lib in e
 | 07 | `07-lwjgl2-awtglcanvas-integration.md` | `libjawt.so` (JDK-bundled) | `org.lwjgl.opengl.AWTGLCanvas` — LWJGL 2 AWT-embedded surface | **DOCUMENTED** — replaces standalone-Display approach |
 | 08 | `08-browsercraft-cheerpj-architecture.md` | `liblwjgl.so` + `gl4es.wasm` | CheerpJ JS init → JAWT-backed `<canvas>` peer; LWJGL 2.9.3 jar shipped unchanged | **DOCUMENTED** — Browsercraft submodule trace |
 | 09 | `09-cheerpj-native-extension-strategy.md` | n/a (deploy strategy) | three native-loading modes (ELF→WASM, pre-built `.wasm`, pure-Java) and per-lib mapping for void-client | **DOCUMENTED** — drives Phase 4 CheerpJ deploy |
+| 10 | `10-cheerpj-runtime-deep-dive.md` | `loader.js` + `cj3.js` + `cj3.wasm` + `cheerpOS.js` | CheerpJ 4.3 boot, memory model, threading, FS overlays, JNI dispatch trace | **DOCUMENTED** — RE'd from public CDN artefacts |
+| 11 | `11-cheerpj-jni-abi-spec.md` | n/a (ABI spec) | exports / imports / mangling / signatures every JNI WASM module must satisfy | **DOCUMENTED** — informs cheerpj-jni-rs-demo |
+| 12 | `12-cheerpj-jni-rust-cookbook.md` | Cargo + `wasm32-unknown-unknown` | step-by-step recipe for authoring CheerpJ JNI modules in Rust, no JS-glue | **DOCUMENTED** — foundation for `:cheerpj-jni-rs-demo` |
+| 13 | `13-cheerpj-perf-gotchas.md` | full LWJGL 2 + gl4es + WebGL stack | bottleneck inventory, optimisation order, what NOT to optimise | **DOCUMENTED** — pre-RuneScape-port checklist |
 
 ## Writeup template
 
