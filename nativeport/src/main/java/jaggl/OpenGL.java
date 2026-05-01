@@ -54,13 +54,22 @@ public class OpenGL {
   // java.library.path. Extract the per-platform natives we ship at jar root
   // and point org.lwjgl.librarypath at the temp dir BEFORE LWJGL is touched.
   private static void extractNatives() {
+    boolean cheerpj = isCheerpJ();
+    boolean alreadyOnPath = hasLwjglOnLibraryPath();
+    System.out.println("[jaggl] extractNatives: cheerpj=" + cheerpj
+        + " alreadyOnPath=" + alreadyOnPath
+        + " os.name=" + System.getProperty("os.name")
+        + " os.arch=" + System.getProperty("os.arch"));
     // Skip if (a) we are running under CheerpJ — every signal we can think
     // of — or (b) java.library.path already contains a viable lwjgl native.
     // Reason: cheerpjInit bootstraps java.library.path=/app/lwjgl/libraries/
     // with a Linux liblwjgl.so ready for ELF→WASM recompilation; if our
     // temp-dir extraction also sets org.lwjgl.librarypath, LWJGL 2's Sys
     // checks our (broken) path first and never falls through to CheerpJ's.
-    if (isCheerpJ() || hasLwjglOnLibraryPath()) return;
+    if (cheerpj || alreadyOnPath) {
+      System.out.println("[jaggl] extractNatives: skipping (already provisioned)");
+      return;
+    }
     try {
       java.io.File tmp = new java.io.File(System.getProperty("java.io.tmpdir"),
           "void-client-lwjgl-" + System.getProperty("user.name", "anon"));
@@ -73,16 +82,25 @@ public class OpenGL {
               ? new String[]{"liblwjgl.dylib", "openal.dylib"}
               : is64 ? new String[]{"liblwjgl64.so", "libopenal64.so"}
                      : new String[]{"liblwjgl.so", "libopenal.so"};
+      System.out.println("[jaggl] extractNatives: tmp=" + tmp.getAbsolutePath() + " names=" + java.util.Arrays.toString(names));
       ClassLoader cl = OpenGL.class.getClassLoader();
+      int extracted = 0;
       for (String name : names) {
         java.io.InputStream in = cl.getResourceAsStream(name);
-        if (in == null) continue;
-        try (java.io.OutputStream out = new java.io.FileOutputStream(new java.io.File(tmp, name))) {
+        if (in == null) {
+          System.out.println("[jaggl]   missing resource: " + name);
+          continue;
+        }
+        java.io.File target = new java.io.File(tmp, name);
+        try (java.io.OutputStream out = new java.io.FileOutputStream(target)) {
           byte[] buf = new byte[8192];
           int n;
           while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
         } finally { in.close(); }
+        System.out.println("[jaggl]   extracted: " + target.getAbsolutePath() + " (" + target.length() + " bytes)");
+        extracted++;
       }
+      System.out.println("[jaggl] extractNatives: " + extracted + "/" + names.length + " files extracted");
       // Append rather than replace. LWJGL 2's Sys.doLoadLibrary scans
       // org.lwjgl.librarypath first, then java.library.path. Replacing
       // would shadow CheerpJ's own /app/lwjgl/libraries/ entries; append
@@ -92,8 +110,33 @@ public class OpenGL {
           ? tmp.getAbsolutePath()
           : prior + java.io.File.pathSeparator + tmp.getAbsolutePath();
       System.setProperty("org.lwjgl.librarypath", merged);
+      System.out.println("[jaggl] extractNatives: org.lwjgl.librarypath=" + merged);
+
+      // Belt-and-braces: System.load the lwjgl native by absolute path so
+      // the JVM tracks it as already-loaded. LWJGL 2's Sys.<clinit> still
+      // calls System.loadLibrary("lwjgl"/"lwjgl64") which goes through
+      // ClassLoader.loadLibrary; the JVM short-circuits if a library with
+      // the same canonical filename is already loaded by this classloader.
+      String mainName = is64
+          ? (os.contains("win") ? "lwjgl64.dll" : os.contains("mac") || os.contains("darwin") ? "liblwjgl.dylib" : "liblwjgl64.so")
+          : (os.contains("win") ? "lwjgl.dll"   : os.contains("mac") || os.contains("darwin") ? "liblwjgl.dylib" : "liblwjgl.so");
+      java.io.File loadTarget = new java.io.File(tmp, mainName);
+      if (loadTarget.exists()) {
+        try {
+          System.load(loadTarget.getAbsolutePath());
+          System.out.println("[jaggl] extractNatives: System.load OK: " + loadTarget.getAbsolutePath());
+        } catch (UnsatisfiedLinkError e) {
+          // OK if already loaded — Sys.<clinit> may have run first.
+          System.out.println("[jaggl] extractNatives: System.load: " + e.getMessage());
+        }
+      } else {
+        System.err.println("[jaggl] extractNatives: expected " + loadTarget.getAbsolutePath() + " but it's missing");
+      }
       maybeDumpDiagnostics();
-    } catch (Throwable ignored) { /* fall through to LWJGL's loader error */ }
+    } catch (Throwable t) {
+      System.err.println("[jaggl] extractNatives failed: " + t);
+      t.printStackTrace();
+    }
   }
 
   private static void maybeDumpDiagnostics() {
