@@ -25,27 +25,25 @@ final class Class348_Sub6 extends Class348 {
     }
 
     static final boolean method2769(Class var_class, byte i, String string) {
+        // Pure-Java native-port intercept.  Every legacy JNI library this client used to
+        // load (jaclib, jaggl, jagdx, jagmisc, sw3d, hw3d, jagtheora) is now provided as
+        // ordinary Java classes by the :nativeport subproject (LWJGL 3 + JOrbis under the
+        // hood).  System.load(file) is no longer needed and would only either no-op or
+        // double-register stale JNI symbols on top of our pure-Java replacements; bypass
+        // the file lookup entirely and signal success so the renderer-picker / capability
+        // probes (Class9, Class93, Class96, ha_Sub2, Applet_Sub1) treat the library as
+        // available.  Populate Player.aHashtable10565 with the same marker class the
+        // original path used so the dedupe + classloader-identity checks in callers
+        // (Class228, Class348_Sub40_Sub31) continue to match.
         try {
             anInt6639++;
+            if (i != 20) anInt6633 = -118;
             Class var_class_0_ = ((Class) Player.aHashtable10565.get(string));
             if (var_class_0_ != null) {
                 return var_class_0_.getClassLoader() == var_class.getClassLoader();
             }
-            File file = null;
-            if (file == null) file = (File) Class275.aHashtable3548.get(string);
-            if (i != 20) anInt6633 = -118;
-            if (file != null) {
-                try {
-                    System.load(file.getPath());
-                    Player.aHashtable10565.put(string, (aClass6640 != null ? aClass6640 : (aClass6640 = Class90.class)));
-                    return true;
-                } catch (Throwable throwable) {
-                    if (Loader.trace) {
-                        throwable.printStackTrace();
-                    }
-                }
-            }
-            return false;
+            Player.aHashtable10565.put(string, (aClass6640 != null ? aClass6640 : (aClass6640 = Class90.class)));
+            return true;
         } catch (RuntimeException runtimeexception) {
             throw Class348_Sub17.method2929(runtimeexception, ("gba.C(" + (var_class != null ? "{...}" : "null") + ',' + i + ',' + (string != null ? "{...}" : "null") + ')'));
         }
