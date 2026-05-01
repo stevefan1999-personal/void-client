@@ -160,6 +160,13 @@ public class OpenGL {
     }
     this.glCanvas = (AWTGLCanvas) canvas;
     this.peer = 1L;
+    // Applet_Sub1.method87 ran on the game thread and added the canvas to
+    // its container from there — but AWTGLCanvas's JAWT-backed addNotify
+    // only initializes peer_info reliably when invoked on the EDT, so the
+    // canvas can be present in the AWT hierarchy yet report
+    // isDisplayable()==false to makeCurrent. Force addNotify on the EDT
+    // before any GL call.
+    ensureDisplayable(this.glCanvas);
     // Force one EDT paint cycle to initialize the GL context — AWTGLCanvas
     // creates its context lazily inside the first paint() call, and the game
     // thread's makeCurrent below would otherwise throw.
@@ -170,6 +177,36 @@ public class OpenGL {
     // obfuscated class names at compile time.
     triggerResizableMode();
     return this.peer;
+  }
+
+  private static void ensureDisplayable(final AWTGLCanvas awt) {
+    Runnable r = new Runnable() {
+      public void run() {
+        if (awt.isDisplayable()) return;
+        // addNotify is idempotent and safe to call when the component is
+        // already attached to a displayable parent. Re-adding to the parent
+        // is a fallback when addNotify alone doesn't realize the peer (e.g.
+        // the parent's own addNotify also got skipped because the original
+        // add() ran off-EDT).
+        try { awt.addNotify(); } catch (Throwable ignored) {}
+        if (awt.isDisplayable()) return;
+        java.awt.Container parent = awt.getParent();
+        if (parent != null) {
+          parent.remove(awt);
+          parent.add(awt);
+        }
+      }
+    };
+    try {
+      if (javax.swing.SwingUtilities.isEventDispatchThread()) r.run();
+      else javax.swing.SwingUtilities.invokeAndWait(r);
+    } catch (Throwable ignored) {}
+    // Brief settle so the JAWT bridge installs its peer_info before
+    // the game thread races to makeCurrent.
+    long deadline = System.currentTimeMillis() + 1000;
+    while (!awt.isDisplayable() && System.currentTimeMillis() < deadline) {
+      try { Thread.sleep(10); } catch (InterruptedException ie) { return; }
+    }
   }
 
   private static void forceContextInit(final AWTGLCanvas awt) {
