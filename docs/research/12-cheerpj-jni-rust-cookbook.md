@@ -248,13 +248,71 @@ by the JVM via `System.loadLibrary`.
 
 **Workarounds while this remains the case:**
 1. **Ship as x86 ELF.** Compile the Rust crate to `x86_64-unknown-linux-gnu`,
-   call it `libhello.so`, drop on `java.library.path`. CheerpJ's
-   recompiler handles it. Slower cold start; works today.
-2. **JS-glue.** Pass `libraries: { 'libhello.so': { Java_demo_jni_Hello_add: fn, ... } }`.
+   call it `libhello.so`, drop on `java.library.path` AND register a
+   `<libname>.js` ES-module stub that fetches the .so and re-exports as
+   `{ wasmModule: bytes }`. **Tested and ALSO hits a wall**: CheerpJ's
+   ELF→WASM recompiler logs `Wasm: Unimplemented 1 - 7` ~127 times for
+   opcodes the recompiler can't translate (likely SSE/AVX, or a Rust
+   runtime instruction the recompiler hasn't seen). Same
+   `JVM_UnloadLibrary` registry miss applies.
+2. **Wrap with emcc.** Compile via `emcc` (Emscripten) with `-sSIDE_MODULE`
+   so the wasm carries Emscripten's runtime hooks the way `gl4es.wasm`
+   does. Heavier — pulls in Emscripten's libc — but matches the
+   shape CheerpJ has been validated against. **Untested.**
+3. **JS-glue.** Pass `libraries: { 'libhello.so': { Java_demo_jni_Hello_add: fn, ... } }`.
    No WASM at all — but the user has explicitly excluded this path
    for performance reasons.
-3. **Wait for ABI publication.** Leaning Tech may document the
+4. **Wait for ABI publication.** Leaning Tech may document the
    missing handshake when CheerpJ 5 lands.
+
+**Brute-force attempts that did NOT recover:**
+- Pre-built WASM via `libraries: { 'libhello.so': { wasmModule: bytes } }`
+  with table renamed to `tbl`, `JNI_OnLoad`/`JNI_OnUnload`/`JVM_UnloadLibrary`
+  exported as no-ops. Result: `Missing import: JVM_UnloadLibrary` ×20,
+  hang at JVM_FindLibraryEntry.
+- ES-module loader stub (`hello.js` exporting `{ wasmModule }`) modeled
+  on Browsercraft's `lwjgl.js`. Same hang.
+- x86_64 Linux ELF via `cargo build --target x86_64-unknown-linux-gnu`.
+  CheerpJ's WasmJIT translates the ELF but logs `Wasm: Unimplemented
+  1 - 7` ×127 — recompiler can't translate some opcodes (likely SSE2
+  or compiler-generated SIMD). Same `JVM_UnloadLibrary` registry miss.
+- `cheerpjInit({ natives: {...} })` populates `$.a26` (JS-glue
+  fallback registry) but NOT `$.a25` (the upstream lookup). The
+  `Missing import` log comes from `$.a25` only, so this didn't help.
+- Bridged path: `WebAssembly.instantiate` on the page side, then pass
+  the resulting `Java_*` JS-callable function refs into
+  `natives: {...}`. CheerpJ's library loader still hangs because the
+  `JVM_UnloadLibrary` lookup is done before any natives map is
+  consulted.
+
+**Root cause (RE'd from cj3.js@527889):** the JVM core inside cj3.wasm
+calls a JS-side resolver `(name) => $.a25[name]` for symbols it expects
+to be provided by *cj3.wasm itself*. `JVM_UnloadLibrary` is one such
+symbol. In a healthy CheerpJ boot, cj3.wasm's own exports populate
+`$.a25` so this resolver succeeds. Under a libraries-map wasmModule
+load, the registration path never adds `JVM_UnloadLibrary` (or maybe
+20+ other JVM_* symbols) to `$.a25`, and 20 cj3.wasm call sites that
+reference it all hit the missing-import stub which calls `V()` (an
+abort/halt JS-side helper). The library load deadlocks waiting for
+JNI_OnLoad to be invoked by a now-stuck JVM thread.
+
+**Conclusion of this round of RE:** public CheerpJ 4.3 cannot host
+arbitrary, hand-rolled Rust→WASM JNI libraries via the documented
+`libraries` map. The only paths confirmed to work in practice (per
+Browsercraft) are:
+1. Stock JNI shared object (e.g. `liblwjgl.so` from LWJGL 2.9.3 itself,
+   already pre-compiled to WASM by Leaning Tech and shipped in
+   Browsercraft's static dir under the `.so` extension).
+2. CheerpJ-supplied native modules (e.g. `gl4es.wasm`) invoked via
+   non-JNI dlopen paths from inside another loaded library.
+
+**Recommendation for void-client's Phase 4 CheerpJ deploy:** stay
+with stock LWJGL+OpenAL pre-compiled WASM blobs (the same artefacts
+Browsercraft uses) and reserve any custom JNI for pure-Java
+replacements. Defer the Rust→WASM JNI carrier-format work until
+Leaning Tech publishes the WASM-native ABI or until we can patch
+cj3.js to inject the missing `$.a25` entries (technically possible
+but fragile — would break with every CheerpJ minor update).
 
 Track in DESIGN.md as Decision **D9 — Rust→WASM JNI carrier format**.
 

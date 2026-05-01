@@ -16,23 +16,35 @@
 use core::sync::atomic::{AtomicI64, Ordering};
 
 /// Required panic handler for `#![no_std]` + `panic = "abort"`.
-/// Trapping immediately is the smallest possible body — the wasm
-/// engine raises a RuntimeError which CheerpJ surfaces as JNI failure.
+/// Trap on wasm; loop on other targets (x86_64 Linux ELF for the
+/// CheerpJ recompiler path) since `core::arch::wasm32` is wasm-only.
 #[panic_handler]
 fn panic_handler(_info: &core::panic::PanicInfo) -> ! {
-    core::arch::wasm32::unreachable()
+    #[cfg(target_arch = "wasm32")] {
+        core::arch::wasm32::unreachable()
+    }
+    #[cfg(not(target_arch = "wasm32"))] {
+        loop { core::hint::spin_loop(); }
+    }
 }
 
 // ---------- CheerpJ runtime imports we use --------------------------------
 //
-// Every JNI helper lives under the `i.*` namespace inside CheerpJ. We
-// only declare what we actually call — wasm-objdump on the compiled lib
-// confirms the import list matches.
+// Every JNI helper lives under the `i.*` namespace inside CheerpJ on the
+// pre-built-WASM path. On the ELF→WASM JIT path the same helpers are
+// available as ordinary symbols — the recompiler resolves them at load
+// time. We declare them with the wasm_import_module attribute on wasm
+// targets and as plain extern "C" on x86_64 (linker resolves at runtime
+// dlopen).
 
+#[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "i")]
 unsafe extern "C" {
-    /// Wall-clock millisecond timer. Same source the JVM uses for
-    /// System.currentTimeMillis under CheerpJ.
+    fn cj3GetClockMs() -> f64;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+unsafe extern "C" {
     fn cj3GetClockMs() -> f64;
 }
 
@@ -41,21 +53,24 @@ unsafe extern "C" {
 /// CheerpJ calls this once when `System.loadLibrary("hello")` resolves
 /// our wasmModule entry. The return value is the JNI version we target;
 /// 0x00010008 == JNI 1.8, which CheerpJ 4.3's JVM 8 accepts.
+///
+/// liblwjgl.so wasm uses the bare name `JNI_OnLoad` (not
+/// `JNI_OnLoad_lwjgl`), suggesting CheerpJ probes the bare form FIRST,
+/// then the `_<libname>` suffixed form. We export both so either
+/// probe order resolves.
 #[unsafe(no_mangle)]
-pub extern "C" fn JNI_OnLoad_hello() -> i32 {
+pub extern "C" fn JNI_OnLoad(_vm: i32, _reserved: i32) -> i32 {
     0x0001_0008
 }
 
-/// CheerpJ probes `JVM_UnloadLibrary` on the wasm module's export table
-/// after JNI_OnLoad. It is a JVM-internal hook (analogous to dlclose);
-/// we have nothing to clean up so this is a no-op. Without the export
-/// CheerpJ logs "Missing import: JVM_UnloadLibrary" repeatedly and
-/// fails to register the lib's natives.
 #[unsafe(no_mangle)]
-pub extern "C" fn JVM_UnloadLibrary(_handle: i32) {}
+pub extern "C" fn JNI_OnLoad_hello(_vm: i32, _reserved: i32) -> i32 {
+    0x0001_0008
+}
 
-/// Optional: per-library unload hook the JVM may call before
-/// JVM_UnloadLibrary. Mirrors `JNI_OnUnload_<libname>` from the JNI spec.
+#[unsafe(no_mangle)]
+pub extern "C" fn JNI_OnUnload(_vm: i32, _reserved: i32) {}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn JNI_OnUnload_hello(_vm: i32, _reserved: i32) {}
 
