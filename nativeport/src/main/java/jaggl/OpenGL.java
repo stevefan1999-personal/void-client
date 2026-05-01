@@ -683,16 +683,20 @@ public class OpenGL {
       MemoryUtil.memFree(buf);
     }
   }
+  // Signature: glBufferSubDataARBub(target, offset, size, byte[] data, int dataOffset).
+  // Upload exactly `size` bytes (var2), NOT the rest of the array — the original native
+  // shim respects the explicit size argument and the obfuscated client passes byte[]
+  // arrays larger than the upload size for many call sites.
   public static final void glBufferSubDataARBub(int var0, int var1, int var2, byte[] var3, int var4) {
-    int __len_bb = var3.length - var4;
-
-    java.nio.ByteBuffer __buf_bb = org.lwjgl.system.MemoryUtil.memAlloc(__len_bb);
-
-    try { __buf_bb.put(var3, var4, __len_bb); __buf_bb.flip();
-
-      ARBVertexBufferObject.glBufferSubDataARB(var0, var1, __buf_bb);
-
-    } finally { org.lwjgl.system.MemoryUtil.memFree(__buf_bb); }
+    if (var3 == null || var2 <= 0) return;
+    ByteBuffer buf = MemoryUtil.memAlloc(var2);
+    try {
+      buf.put(var3, var4, var2);
+      buf.flip();
+      ARBVertexBufferObject.glBufferSubDataARB(var0, var1, buf);
+    } finally {
+      MemoryUtil.memFree(buf);
+    }
   }
 
   // --- ARB shader objects: native API uses long for handles; LWJGL uses int — narrow at the boundary ---
