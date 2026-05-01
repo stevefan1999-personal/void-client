@@ -91,20 +91,18 @@ public class OpenGL {
    */
   public static Canvas createSurfaceCanvas(Component component) {
     try {
-      AWTGLCanvas canvas = new AWTGLCanvas(new PixelFormat(24, 8, 24, 0, 0)) {
+      // paintGL is no-op: the obfuscated client renders from its own
+      // game-loop thread via explicit makeCurrent/swapBuffers. The first
+      // EDT paint is still required because AWTGLCanvas creates its
+      // peer_info lazily inside paint() — without that initial paint the
+      // game thread's makeCurrent throws "Canvas not yet displayable"
+      // forever. Subsequent EDT paints (after the game thread takes the
+      // context) throw harmless IllegalStateException stack traces; we
+      // accept that noise as the cost of LWJGL 2's threading model.
+      return new AWTGLCanvas(new PixelFormat(24, 8, 24, 0, 0)) {
         private static final long serialVersionUID = 1L;
         @Override protected void paintGL() { /* game thread renders */ }
-        @Override public void update(java.awt.Graphics g) { /* swallow */ }
       };
-      // Suppress OS-level paint events. AWTGLCanvas.paint() is final and
-      // unconditionally calls context.makeCurrent() — when the game thread
-      // already holds the context (the normal steady state), every EDT paint
-      // throws "Thread X already has the context current". setIgnoreRepaint
-      // tells AWT to drop OS-driven paint requests (window expose, resize,
-      // damage). The game thread still drives all rendering via the explicit
-      // makeCurrent / swapBuffers cycle.
-      canvas.setIgnoreRepaint(true);
-      return canvas;
     } catch (LWJGLException e) {
       throw new RuntimeException("jaggl.OpenGL.createSurfaceCanvas failed", e);
     }
@@ -210,21 +208,23 @@ public class OpenGL {
   }
 
   private static void forceContextInit(final AWTGLCanvas awt) {
+    // Synchronously invoke paint() on the EDT so AWTGLCanvas creates peer_info
+    // before the game thread's makeCurrent runs. Schedule via repaint() is
+    // unreliable — paint may not flush within our timeout — so we drive paint
+    // directly with a real Graphics from the live peer.
+    Runnable r = new Runnable() {
+      public void run() {
+        java.awt.Graphics g = awt.getGraphics();
+        if (g == null) { awt.repaint(); return; }
+        try { awt.paint(g); }
+        catch (Throwable ignored) { /* peer_info still gets initialized inside paint */ }
+        finally { g.dispose(); }
+      }
+    };
     try {
-      Runnable r = new Runnable() {
-        public void run() {
-          awt.repaint();
-          // Toolkit.sync flushes pending native paint events so paint() runs
-          // before we return — without this, the game thread races EDT.
-          java.awt.Toolkit.getDefaultToolkit().sync();
-        }
-      };
       if (javax.swing.SwingUtilities.isEventDispatchThread()) r.run();
       else javax.swing.SwingUtilities.invokeAndWait(r);
-      // Brief pause so the queued paint actually runs under the EDT and
-      // creates the underlying GL context before the caller proceeds.
-      Thread.sleep(50);
-    } catch (Throwable ignored) { /* fall through; makeCurrent will surface any real failure */ }
+    } catch (Throwable ignored) {}
   }
 
   private static void triggerResizableMode() {
