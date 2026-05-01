@@ -221,12 +221,25 @@ public final class CubeSphereDemo {
     buildSphereInJaclib();
 
     long lastFrame = System.nanoTime();
+    int waitTicks = 0;
     while (true) {
       if (!gl.b()) {                  // makeCurrent (retry-on-fail like ha_Sub2:2135)
-        sleep(1);
+        // Under CheerpJ the JAWT peer_info isn't ready until the EDT paints
+        // the canvas at least once. Backoff so we don't spin a CPU.
+        waitTicks++;
+        if (waitTicks == 50) System.out.println("[demo] waiting for AWTGLCanvas peer_info…");
+        sleep(20);
         continue;
       }
-      drawFrame();
+      if (waitTicks > 0) {
+        System.out.println("[demo] AWTGLCanvas peer_info ready after " + waitTicks + " retries");
+        waitTicks = 0;
+      }
+      try { drawFrame(); }
+      catch (Throwable t) {
+        System.err.println("[demo] drawFrame: " + t);
+        t.printStackTrace();
+      }
       gl.swapBuffers();
 
       long now = System.nanoTime();

@@ -82,8 +82,29 @@ public class OpenGL {
           while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
         } finally { in.close(); }
       }
-      System.setProperty("org.lwjgl.librarypath", tmp.getAbsolutePath());
+      // Append rather than replace. LWJGL 2's Sys.doLoadLibrary scans
+      // org.lwjgl.librarypath first, then java.library.path. Replacing
+      // would shadow CheerpJ's own /app/lwjgl/libraries/ entries; append
+      // means our temp dir is searched as one extra colon-separated path.
+      String prior = System.getProperty("org.lwjgl.librarypath", "");
+      String merged = prior.isEmpty()
+          ? tmp.getAbsolutePath()
+          : prior + java.io.File.pathSeparator + tmp.getAbsolutePath();
+      System.setProperty("org.lwjgl.librarypath", merged);
+      maybeDumpDiagnostics();
     } catch (Throwable ignored) { /* fall through to LWJGL's loader error */ }
+  }
+
+  private static void maybeDumpDiagnostics() {
+    if (System.getProperty("jaggl.debug") == null) return;
+    System.out.println("[jaggl] os.name=" + System.getProperty("os.name")
+        + " os.arch=" + System.getProperty("os.arch")
+        + " java.home=" + System.getProperty("java.home")
+        + " java.vendor=" + System.getProperty("java.vendor")
+        + " java.vm.name=" + System.getProperty("java.vm.name"));
+    System.out.println("[jaggl] java.library.path=" + System.getProperty("java.library.path"));
+    System.out.println("[jaggl] org.lwjgl.librarypath=" + System.getProperty("org.lwjgl.librarypath"));
+    System.out.println("[jaggl] cheerpj=" + isCheerpJ() + " hasLwjglOnLibraryPath=" + hasLwjglOnLibraryPath());
   }
 
   private static boolean isCheerpJ() {
@@ -281,8 +302,14 @@ public class OpenGL {
 
   public final boolean setSurface(long var1) {
     if (glCanvas == null) return false;
+    // Catch Throwable, not just LWJGLException: AWTGLCanvas.makeCurrent
+    // throws IllegalStateException("Canvas not yet displayable") when the
+    // JAWT peer_info hasn't been installed yet (race between game thread
+    // and the EDT's first paint). The retry loop in ha_Sub2.method3776
+    // (and our cube-sphere demo) calls b() in a tight loop expecting a
+    // boolean — letting the exception propagate kills the render thread.
     try { glCanvas.makeCurrent(); return true; }
-    catch (LWJGLException e) { return false; }
+    catch (Throwable t) { return false; }
   }
   private boolean attachPeer() { return setSurface(this.peer); }
   private void detachPeer() {
