@@ -222,10 +222,13 @@ public class OpenGL {
       }
       Display.setDisplayMode(new DisplayMode(width, height));
       Display.setTitle("Void Client");
-      // Resizable: the input pump watcher syncs Display dimensions back into
-      // the AWT canvas (canvas.setSize + ComponentEvent dispatch) so the
-      // obfuscated client's per-frame viewport / setSize logic picks up the
-      // new size and the game renders at the full window dimensions.
+      // Resizable so the user can drag / fullscreen the LWJGL window. The
+      // obfuscated client's render area stays at its fixed 765x503 viewport
+      // (driven by static int fields Class321.anInt4017 /
+      // Class348_Sub42_Sub8_Sub2.anInt10432 that we don't have a clean way
+      // to update), so empty area outside that viewport gets a solid black
+      // fill from attachPeer's per-frame clear instead of flickering
+      // back-buffer garbage.
       Display.setResizable(true);
       Display.create(fmt);
       Display.releaseContext();
@@ -449,7 +452,24 @@ public class OpenGL {
   }
 
   private final boolean attachPeer() {
-    return setSurface(this.peer);
+    boolean ok = setSurface(this.peer);
+    if (ok) {
+      // Clear the entire framebuffer at frame-start so the area outside the
+      // obfuscated client's fixed-size game viewport (typically 765x503) stays
+      // a solid colour instead of flickering with stale back-buffer data left
+      // over from prior frames. The game will overwrite its own viewport
+      // immediately afterwards via its own glClear/glViewport pair, so this is
+      // strictly additive — no fight between us and the renderer.
+      int dw = Display.getWidth(), dh = Display.getHeight();
+      if (dw > 0 && dh > 0) {
+        int[] vp = new int[4];
+        GL11.glGetInteger(GL11.GL_VIEWPORT, java.nio.IntBuffer.wrap(new int[16]));
+        GL11.glViewport(0, 0, dw, dh);
+        GL11.glClearColor(0f, 0f, 0f, 1f);
+        GL11.glClear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT);
+      }
+    }
+    return ok;
   }
 
   private final void detachPeer() {
