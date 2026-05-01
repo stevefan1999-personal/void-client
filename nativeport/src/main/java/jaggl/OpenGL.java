@@ -48,6 +48,51 @@ import org.lwjgl.opengl.PixelFormat;
 import jaclib.memory.heap.NativeHeap;
 
 public class OpenGL {
+  static {
+    // LWJGL 2's org.lwjgl.Sys.<clinit> calls System.loadLibrary("lwjgl"|"lwjgl64"),
+    // which only checks java.library.path — fat-jar bundled natives are invisible
+    // to it. Extract the per-platform natives we ship at jar root into a temp dir
+    // and point org.lwjgl.librarypath at it BEFORE any LWJGL class is touched.
+    extractLwjglNatives();
+  }
+
+  private static void extractLwjglNatives() {
+    try {
+      java.io.File tmp = new java.io.File(System.getProperty("java.io.tmpdir"),
+          "void-client-lwjgl-" + System.getProperty("user.name", "anon"));
+      tmp.mkdirs();
+      String os = System.getProperty("os.name", "").toLowerCase();
+      String arch = System.getProperty("os.arch", "").toLowerCase();
+      boolean is64 = arch.contains("64");
+      String[] names;
+      if (os.contains("win")) {
+        names = new String[]{"lwjgl.dll", "lwjgl64.dll", "OpenAL32.dll", "OpenAL64.dll"};
+      } else if (os.contains("mac") || os.contains("darwin")) {
+        names = new String[]{"liblwjgl.dylib", "openal.dylib"};
+      } else {
+        names = is64
+            ? new String[]{"liblwjgl64.so", "libopenal64.so"}
+            : new String[]{"liblwjgl.so", "libopenal.so"};
+      }
+      ClassLoader cl = OpenGL.class.getClassLoader();
+      for (String name : names) {
+        java.io.InputStream in = cl.getResourceAsStream(name);
+        if (in == null) continue;
+        java.io.File out = new java.io.File(tmp, name);
+        java.io.OutputStream os_ = new java.io.FileOutputStream(out);
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) os_.write(buf, 0, n);
+        os_.close();
+        in.close();
+      }
+      System.setProperty("org.lwjgl.librarypath", tmp.getAbsolutePath());
+    } catch (Throwable t) {
+      // Fall through: if extraction fails, LWJGL's loader will still try
+      // java.library.path and surface its own UnsatisfiedLinkError.
+    }
+  }
+
   private Thread a;
   private static Hashtable b = new Hashtable();
   private Hashtable c;
