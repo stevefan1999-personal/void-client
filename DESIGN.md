@@ -26,8 +26,9 @@ This phase is the user's stated focus and removes three of the four loaded `.so`
 
 | Step | What | Why now | Output |
 |---|---|---|---|
-| 1.1 | LWJGL 3 GL2 context via **lwjgl3-awt `AWTGLCanvas`** | Existing host is `Applet`/`JFrame`; AWTGLCanvas lets the toolkit-selection logic in `ha.method3692` keep its drawable contract unchanged | new module `nativeport` (suggest `client/src-port/`) wires AWTGLCanvas into the existing `Canvas_Sub1` slot |
-| 1.2 | Implement `jaggl.OpenGL` (180 statics) + `jaggl.MapBuffer` over LWJGL 3 | Largest native surface; symbol names align 1:1 with `org.lwjgl.opengl.GL{11,12,13,14,15,20,21,30}` | `jaggl/OpenGL.java`, `jaggl/MapBuffer.java`. Group dispatchers by GL version; use shared helpers for the `…v(int, int, T[], int)` pattern. |
+| 1.1 | LWJGL **2.9.3** GL2 context via **`org.lwjgl.opengl.AWTGLCanvas`** | Targeting CheerpJ for the browser build (which only emulates LWJGL 2's JNI surface). On desktop, AWTGLCanvas keeps the obfuscated client's `Canvas` contract intact: substitute it for the engine's `Canvas_Sub1` and the JFrame's BorderLayout drives canvas size for free. See `docs/research/07-lwjgl2-awtglcanvas-integration.md`. | Substitution lives inside `OpenGL.init(canvas, ...)`: create AWTGLCanvas with the requested PixelFormat, swap into `canvas.getParent()`, copy listeners over, reflect `Class305.aCanvas3869 = awtGlCanvas`. Force one EDT paint to initialize the GL context, then delegate `b()`/`a()`/`swapBuffers` to the canvas. |
+| 1.1a | Trigger build-634's native **RESIZABLE screen mode** at boot | The engine has built-in support for window-driven UI relayout (mode 2 / `wm2`). Switching to it eliminates the 765×503 hardcoded layout and replaces all viewport-stretch / `Class92.anInt1524` reflection hacks. See `docs/research/06-build634-resizable-ui-mode.md`. | Reflection: `Class85.method830(2, -1, (byte) 102, false, -1)` after `OpenGL.init` substitutes the canvas. |
+| 1.2 | Implement `jaggl.OpenGL` (180 statics) + `jaggl.MapBuffer` over LWJGL 2 | Largest native surface; symbol names align 1:1 with `org.lwjgl.opengl.GL{11,12,13}` + `ARB*`/`EXT*` modules. LWJGL 2 has no `T[]` overloads — every array entry stages through `BufferUtils.createXxxBuffer`. Long-pointer methods decode `NativeHeap`'s synthetic IDs via `NativeHeap.lookupBuffer`. See `docs/research/05-lwjgl2-vs-lwjgl3.md`. | `jaggl/OpenGL.java`, `jaggl/MapBuffer.java`. Shared `slice(...)` helpers + lambda-driven `genIds`/`getInts` dispatchers dedupe gen/delete/get pairs. |
 | 1.3 | Implement `jaclib.memory.*` over `MemoryUtil`/`ByteBuffer` | Hot allocator path used by the GL renderer (vertex/index buffers) and by `libhw3d.so` (which links `libjaclib.so` at the native level) | `jaclib/memory/Stream.java`, `jaclib/memory/heap/NativeHeap.java`, `jaclib/memory/heap/NativeHeapBuffer.java`, `jaclib/memory/NativeBuffer.java`. `getAddress()` returns `MemoryUtil.memAddress(ByteBuffer)` — a *real* native pointer, because `jaggl.OpenGL.glBufferSubDataARBa` consumes it as one. |
 | 1.4 | Implement `jaclib.peer.*` lifecycle | Peer model is shared by jagtheora later; doing it now means Phase 3 inherits a working `SimplePeer` | `Cleaner`-based deallocation; explicit `close()` exposed; finalize() falls back. |
 | 1.5 | Port `jagex3.graphics2.hw.NativeInterface` | The hw3d transform feeds the GL renderer; cannot be deferred unless we accept a perf regression | Pure-Java vector math over `float[]`/`short[]`/`int[]`. Profile each kernel before declaring complete. JDK Vector API (incubator) is fair game once the toolchain is bumped. |
@@ -126,8 +127,7 @@ nativeport/
 
 | Dep | Source | Used for |
 |---|---|---|
-| `org.lwjgl:lwjgl` (+`lwjgl-opengl`, `lwjgl-glfw` if needed) | Maven Central | OpenGL bindings, native context |
-| `org.lwjgl:lwjgl3-awt` | Maven Central | `AWTGLCanvas` integration with the existing `Applet`/`JFrame` host |
+| `org.lwjgl.lwjgl:lwjgl` `2.9.3` (+ `lwjgl_util`, `lwjgl-platform:natives-{linux,windows,osx}`) | Maven Central | OpenGL bindings, AWTGLCanvas, native libs (CheerpJ-compatible) |
 | `com.jcraft:jorbis` | Maven Central | `jagtheora.ogg.*` + `jagtheora.vorbis.*` |
 | `umjammer/jheora` | GitHub (jitpack or vendor) | Phase 3 Theora port |
 

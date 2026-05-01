@@ -11,6 +11,8 @@ Per-binary reverse-engineering writeups. Each file documents one native lib in e
 | 03 | `03-hw3d-NativeInterface.md` | `libhw3d.so` (17 KB, 11 exports, links `libjaclib.so`) | `jagex3.graphics2.hw.NativeInterface` (vertex/normal/colour/lighting transform) | **DRAFT — port-ready** (Phase 1) |
 | 04 | `04-libsw3d-rasterizer.md` | `libsw3d.so` (1.4 MB, 187 exports across 15 obfuscated classes) | natives declared inside obfuscated `client/src/` (`oa.java`, `i.java`, `ja.java`, etc.) | **SCOPING SURVEY** — Phase 2, pending Decision 1 |
 | 05 | `05-jagtheora-codec.md` | `libjagtheora.so` (**absent** on Linux) | `jagtheora.theora.*`, `jagtheora.vorbis.*`, `jagtheora.ogg.*` | TODO — Phase 3 (jheora candidate) |
+| 06 | `06-build634-resizable-ui-mode.md` | n/a (engine-internal) | `Class85.method830`, `Class215.method1580`, `Class286_Sub5.method2158` — native screen-mode dispatcher | **DOCUMENTED** — informs LWJGL 2 integration |
+| 07 | `07-lwjgl2-awtglcanvas-integration.md` | `libjawt.so` (JDK-bundled) | `org.lwjgl.opengl.AWTGLCanvas` — LWJGL 2 AWT-embedded surface | **DOCUMENTED** — replaces standalone-Display approach |
 
 ## Writeup template
 
