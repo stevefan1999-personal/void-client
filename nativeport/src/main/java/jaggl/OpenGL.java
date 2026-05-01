@@ -53,16 +53,13 @@ public class OpenGL {
   // java.library.path. Extract the per-platform natives we ship at jar root
   // and point org.lwjgl.librarypath at the temp dir BEFORE LWJGL is touched.
   private static void extractNatives() {
-    // Skip under CheerpJ: the runtime bootstrapped java.library.path already
-    // (cheerpjInit({ javaProperties: ['java.library.path=/app/lwjgl/libraries/'] }))
-    // and a Linux liblwjgl.so is sitting there ready for ELF→WASM
-    // recompilation. Our temp-dir extraction would override the path with a
-    // dir CheerpJ can't resolve, breaking System.loadLibrary("lwjgl").
-    if (System.getProperty("cheerpj.version") != null
-        || System.getProperty("cheerpj.runtime") != null
-        || new java.io.File("/app/lwjgl/libraries").isDirectory()) {
-      return;
-    }
+    // Skip if (a) we are running under CheerpJ — every signal we can think
+    // of — or (b) java.library.path already contains a viable lwjgl native.
+    // Reason: cheerpjInit bootstraps java.library.path=/app/lwjgl/libraries/
+    // with a Linux liblwjgl.so ready for ELF→WASM recompilation; if our
+    // temp-dir extraction also sets org.lwjgl.librarypath, LWJGL 2's Sys
+    // checks our (broken) path first and never falls through to CheerpJ's.
+    if (isCheerpJ() || hasLwjglOnLibraryPath()) return;
     try {
       java.io.File tmp = new java.io.File(System.getProperty("java.io.tmpdir"),
           "void-client-lwjgl-" + System.getProperty("user.name", "anon"));
@@ -87,6 +84,38 @@ public class OpenGL {
       }
       System.setProperty("org.lwjgl.librarypath", tmp.getAbsolutePath());
     } catch (Throwable ignored) { /* fall through to LWJGL's loader error */ }
+  }
+
+  private static boolean isCheerpJ() {
+    if (System.getProperty("cheerpj.version") != null) return true;
+    if (System.getProperty("cheerpj.runtime") != null) return true;
+    String javaHome   = System.getProperty("java.home",      "");
+    String javaVendor = System.getProperty("java.vendor",    "").toLowerCase();
+    String javaVmName = System.getProperty("java.vm.name",   "").toLowerCase();
+    String javaVmVendor = System.getProperty("java.vm.vendor", "").toLowerCase();
+    if (javaHome.startsWith("/lt/")) return true;
+    if (javaVendor.contains("leaning") || javaVendor.contains("cheerp")) return true;
+    if (javaVmName.contains("cheerp") || javaVmVendor.contains("cheerp")) return true;
+    if (javaVmName.contains("leaning") || javaVmVendor.contains("leaning")) return true;
+    // CheerpJ's filesystem exposes its JRE root at /lt — sentinel files we
+    // know exist (per browsercraft preloadResources keys).
+    if (new java.io.File("/lt/etc/users").exists()) return true;
+    if (new java.io.File("/lt/8/jre/lib/rt.jar").exists()) return true;
+    return false;
+  }
+
+  private static boolean hasLwjglOnLibraryPath() {
+    String libPath = System.getProperty("java.library.path", "");
+    for (String dir : libPath.split(java.io.File.pathSeparator)) {
+      if (dir.isEmpty()) continue;
+      java.io.File d = new java.io.File(dir);
+      if (new java.io.File(d, "liblwjgl.so").exists())   return true;
+      if (new java.io.File(d, "liblwjgl64.so").exists()) return true;
+      if (new java.io.File(d, "lwjgl.dll").exists())     return true;
+      if (new java.io.File(d, "lwjgl64.dll").exists())   return true;
+      if (new java.io.File(d, "liblwjgl.dylib").exists())return true;
+    }
+    return false;
   }
 
   /**
