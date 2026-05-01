@@ -132,6 +132,15 @@ public class Loader extends Applet {
 
     void startClient() {
         try {
+            // Force jaggl.OpenGL.<clinit> to run BEFORE anything (including the
+            // watchForDisplay daemon below) touches org.lwjgl.opengl.Display. The
+            // OpenGL class extracts the bundled lwjgl/lwjgl64 natives to a temp
+            // dir and sets org.lwjgl.librarypath; without this Class.forName,
+            // Display.<clinit> -> Sys.<clinit> -> System.loadLibrary("lwjgl64")
+            // fires while java.library.path is still unaware of the bundled
+            // natives, leaving Display poisoned with NoClassDefFoundError for
+            // the rest of the JVM lifetime.
+            Class.forName("jaggl.OpenGL");
             Applet_Sub1.provideLoaderApplet(this);
             client var_client = new client();
             var_client.init();
