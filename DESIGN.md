@@ -155,5 +155,9 @@ Per-binary deep-dives go into `docs/research/NN-…md` (numbered). Phase 1 mostl
 | D2 | jheora vs stub vs port libtheora for Theora | Stub now, jheora in Phase 3 | user |
 | D3 | When to bump JDK from 8 → 21+? | End of Phase 1 (after JNI deps gone) | port author |
 | D4 | Use Vector API for `NativeInterface` kernels? | Plain Java first, Vector API in Phase 4 if perf-regressed | port author after benchmarks |
+| D5 | Ship `liblwjgl.so` raw (mode A — auto ELF→WASM) or pre-build `liblwjgl.wasm` (mode B)? | A — verbatim from Browsercraft. cube-sphere-demo confirms it boots in CheerpJ. | port author |
+| D6 | Replace OpenAL with `javax.sound.sampled` for CheerpJ portability? | Yes once Phase 1.7/1.8 audio lands. Removes one binary, simplifies init. | port author |
+| D7 | Ship `gl4es.wasm` verbatim from Browsercraft, or compile our own? | Verbatim. Confirm LGPL redistribution rights. | user |
+| D8 | Surface API: `AWTGLCanvas` (desktop) vs `Display.setParent(canvas)` (CheerpJ) — keep dual-mode forever or unify? | Dual-mode now (cube-sphere-demo runs both). Revisit if maintenance cost grows. AWTGLCanvas is fragile under JDK 25; Display.setParent is fragile under JDK 17+ desktop — neither is universally better. | port author |
 
 Update this table as decisions land. Decisions promoted to "accepted" go to `docs/adr/` with rationale.
