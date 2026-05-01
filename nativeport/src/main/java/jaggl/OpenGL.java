@@ -462,8 +462,10 @@ public class OpenGL {
       // strictly additive — no fight between us and the renderer.
       int dw = Display.getWidth(), dh = Display.getHeight();
       if (dw > 0 && dh > 0) {
-        int[] vp = new int[4];
-        GL11.glGetInteger(GL11.GL_VIEWPORT, java.nio.IntBuffer.wrap(new int[16]));
+        // No need to save / restore old viewport: the obfuscated client
+        // re-issues glViewport unconditionally inside ha_Sub2's per-frame
+        // setup right after this hook returns, so our viewport change is
+        // overwritten before any draw call sees it.
         GL11.glViewport(0, 0, dw, dh);
         GL11.glClearColor(0f, 0f, 0f, 1f);
         GL11.glClear(GL11.GL_COLOR_BUFFER_BIT | GL11.GL_DEPTH_BUFFER_BIT);
