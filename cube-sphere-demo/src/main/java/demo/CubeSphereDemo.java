@@ -41,6 +41,9 @@ import javax.swing.WindowConstants;
 import javax.swing.event.ChangeEvent;
 import javax.swing.event.ChangeListener;
 
+import org.lwjgl.LWJGLException;
+import org.lwjgl.input.Mouse;
+
 import jaclib.memory.Stream;
 import jaclib.memory.heap.NativeHeap;
 import jaclib.memory.heap.NativeHeapBuffer;
@@ -222,18 +225,32 @@ public final class CubeSphereDemo {
 
     long lastFrame = System.nanoTime();
     int waitTicks = 0;
+    boolean mouseInited = false;
+    final boolean cheerpJ = OpenGL.isCheerpJRuntime();
     while (true) {
       if (!gl.b()) {                  // makeCurrent (retry-on-fail like ha_Sub2:2135)
         // Under CheerpJ the JAWT peer_info isn't ready until the EDT paints
         // the canvas at least once. Backoff so we don't spin a CPU.
         waitTicks++;
-        if (waitTicks == 50) System.out.println("[demo] waiting for AWTGLCanvas peer_info…");
+        if (waitTicks == 50) System.out.println("[demo] waiting for GL context…");
         sleep(20);
         continue;
       }
       if (waitTicks > 0) {
-        System.out.println("[demo] AWTGLCanvas peer_info ready after " + waitTicks + " retries");
+        System.out.println("[demo] GL context ready after " + waitTicks + " retries");
         waitTicks = 0;
+      }
+      // Under CheerpJ Display has its own X11 input grab, so AWT mouse
+      // listeners on the parent canvas don't fire. Poll org.lwjgl.input.Mouse
+      // and translate to our camera state. On desktop AWTGLCanvas mode the
+      // listeners installed in installCameraListeners are authoritative —
+      // skip Mouse there.
+      if (cheerpJ) {
+        if (!mouseInited) {
+          try { Mouse.create(); mouseInited = true; }
+          catch (LWJGLException e) { System.err.println("[demo] Mouse.create: " + e); }
+        }
+        if (mouseInited) pollLwjglMouse();
       }
       try { drawFrame(); }
       catch (Throwable t) {
@@ -302,27 +319,27 @@ public final class CubeSphereDemo {
   private static void drawCube(float cx, float cy, float cz) {
     OpenGL.glPushMatrix();
     OpenGL.glTranslatef(cx, cy, cz);
-    OpenGL.glBegin(0x0007);          // GL_QUADS
-    // +X red
-    OpenGL.glColor3f(0.9f, 0.2f, 0.2f);
-    OpenGL.glVertex3f( 1,-1,-1); OpenGL.glVertex3f( 1, 1,-1); OpenGL.glVertex3f( 1, 1, 1); OpenGL.glVertex3f( 1,-1, 1);
-    // -X cyan
-    OpenGL.glColor3f(0.2f, 0.8f, 0.9f);
-    OpenGL.glVertex3f(-1,-1, 1); OpenGL.glVertex3f(-1, 1, 1); OpenGL.glVertex3f(-1, 1,-1); OpenGL.glVertex3f(-1,-1,-1);
-    // +Y green
-    OpenGL.glColor3f(0.3f, 0.9f, 0.3f);
-    OpenGL.glVertex3f(-1, 1,-1); OpenGL.glVertex3f(-1, 1, 1); OpenGL.glVertex3f( 1, 1, 1); OpenGL.glVertex3f( 1, 1,-1);
-    // -Y magenta
-    OpenGL.glColor3f(0.9f, 0.3f, 0.8f);
-    OpenGL.glVertex3f(-1,-1, 1); OpenGL.glVertex3f(-1,-1,-1); OpenGL.glVertex3f( 1,-1,-1); OpenGL.glVertex3f( 1,-1, 1);
-    // +Z yellow
-    OpenGL.glColor3f(0.95f, 0.85f, 0.2f);
-    OpenGL.glVertex3f(-1,-1, 1); OpenGL.glVertex3f( 1,-1, 1); OpenGL.glVertex3f( 1, 1, 1); OpenGL.glVertex3f(-1, 1, 1);
-    // -Z purple
-    OpenGL.glColor3f(0.55f, 0.25f, 0.85f);
-    OpenGL.glVertex3f( 1,-1,-1); OpenGL.glVertex3f(-1,-1,-1); OpenGL.glVertex3f(-1, 1,-1); OpenGL.glVertex3f( 1, 1,-1);
+    // GL_TRIANGLES instead of GL_QUADS — gl4es under CheerpJ targets WebGL
+    // ES 2.0 which has no quad primitive, and gl4es's quad-to-triangle
+    // emulation breaks under glPolygonMode(GL_LINE). Triangles render
+    // correctly in both fill and wireframe.
+    OpenGL.glBegin(0x0004);          // GL_TRIANGLES
+    cubeFaceTri(0.9f, 0.2f, 0.2f,  1,-1,-1,  1, 1,-1,  1, 1, 1,  1,-1, 1);  // +X red
+    cubeFaceTri(0.2f, 0.8f, 0.9f, -1,-1, 1, -1, 1, 1, -1, 1,-1, -1,-1,-1);  // -X cyan
+    cubeFaceTri(0.3f, 0.9f, 0.3f, -1, 1,-1, -1, 1, 1,  1, 1, 1,  1, 1,-1);  // +Y green
+    cubeFaceTri(0.9f, 0.3f, 0.8f, -1,-1, 1, -1,-1,-1,  1,-1,-1,  1,-1, 1);  // -Y magenta
+    cubeFaceTri(0.95f,0.85f,0.2f, -1,-1, 1,  1,-1, 1,  1, 1, 1, -1, 1, 1);  // +Z yellow
+    cubeFaceTri(0.55f,0.25f,0.85f, 1,-1,-1, -1,-1,-1, -1, 1,-1,  1, 1,-1);  // -Z purple
     OpenGL.glEnd();
     OpenGL.glPopMatrix();
+  }
+
+  private static void cubeFaceTri(float r, float g, float b,
+      float x0, float y0, float z0, float x1, float y1, float z1,
+      float x2, float y2, float z2, float x3, float y3, float z3) {
+    OpenGL.glColor3f(r, g, b);
+    OpenGL.glVertex3f(x0, y0, z0); OpenGL.glVertex3f(x1, y1, z1); OpenGL.glVertex3f(x2, y2, z2);
+    OpenGL.glVertex3f(x0, y0, z0); OpenGL.glVertex3f(x2, y2, z2); OpenGL.glVertex3f(x3, y3, z3);
   }
 
   // ---- Sphere streamed from jaclib NativeHeap memory.
@@ -395,6 +412,37 @@ public final class CubeSphereDemo {
   private static void emit(ByteBuffer bb, int vertexIndex, int stride) {
     int off = vertexIndex * stride;
     OpenGL.glVertex3f(bb.getFloat(off), bb.getFloat(off + 4), bb.getFloat(off + 8));
+  }
+
+  // ----- LWJGL mouse polling for CheerpJ mode -----
+
+  // org.lwjgl.input.Mouse.getX/Y are bottom-up screen coords; we track
+  // deltas across drag instead of absolute positions to avoid the flip.
+  private static boolean mouseDragging = false;
+
+  private static void pollLwjglMouse() {
+    while (Mouse.next()) {
+      int btn = Mouse.getEventButton();
+      boolean down = Mouse.getEventButtonState();
+      if (btn == 0) mouseDragging = down;
+      int dWheel = Mouse.getEventDWheel();
+      if (dWheel != 0) {
+        // dWheel is in 120 units per notch; one notch ≈ 0.5 dist step.
+        camDist = clamp(camDist - dWheel * 0.005f, 2.0f, 30.0f);
+      }
+    }
+    if (mouseDragging) {
+      // Mouse.getDX/getDY are framewise deltas (LWJGL drains them per call).
+      float dx = Mouse.getDX();
+      float dy = Mouse.getDY();
+      if (dx != 0 || dy != 0) {
+        camYaw += dx * 0.4f;
+        camPitch = clamp(camPitch + dy * 0.4f, -89.0f, 89.0f);
+      }
+    } else {
+      // Drain so accumulated deltas don't fire when drag resumes.
+      Mouse.getDX(); Mouse.getDY();
+    }
   }
 
   // ----- helpers -----

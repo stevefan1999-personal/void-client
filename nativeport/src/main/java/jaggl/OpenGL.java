@@ -108,6 +108,8 @@ public class OpenGL {
     System.out.println("[jaggl] cheerpj=" + isCheerpJ() + " hasLwjglOnLibraryPath=" + hasLwjglOnLibraryPath());
   }
 
+  public static boolean isCheerpJRuntime() { return isCheerpJ(); }
+
   private static boolean isCheerpJ() {
     if (System.getProperty("cheerpj.version") != null) return true;
     if (System.getProperty("cheerpj.runtime") != null) return true;
