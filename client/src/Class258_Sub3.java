@@ -185,22 +185,24 @@ class Class258_Sub3 extends Class258 {
         anInt8546++;
         if (i != -5901) anInt8550 = 83;
         if (is == null) throw new RuntimeException("");
-        for (; ; ) {
-            try {
-                Image image = Toolkit.getDefaultToolkit().createImage(is);
-                MediaTracker mediatracker = new MediaTracker(Class79.aClient1367);
-                mediatracker.addImage(image, 0);
-                mediatracker.waitForAll();
-                int i_58_ = image.getWidth(Class79.aClient1367);
-                int i_59_ = image.getHeight(Class79.aClient1367);
-                if (mediatracker.isErrorAny() || i_58_ < 0 || i_59_ < 0) throw new RuntimeException("");
-                int[] is_60_ = new int[i_59_ * i_58_];
-                PixelGrabber pixelgrabber = new PixelGrabber(image, 0, 0, i_58_, i_59_, is_60_, 0, i_58_);
-                pixelgrabber.grabPixels();
-                return Class348_Sub8.aHa6654.method3662(i_58_, is_60_, (byte) 94, 0, i_58_, i_59_);
-            } catch (InterruptedException interruptedexception) {
-                /* empty */
-            }
+        // Pure-Java path: decode via javax.imageio instead of the legacy
+        // Toolkit.getDefaultToolkit().createImage(byte[]) → MediaTracker → PixelGrabber
+        // pipeline.  The Toolkit path routes into sun.awt.image.JPEGImageDecoder which
+        // JDK 21+ tightened to reject CMYK / YCCK / grayscale-with-alpha JPEGs that
+        // older JDKs accepted (sun.awt.image.ImageFormatException: "Unsupported color
+        // conversion request").  ImageIO is more lenient and stays well within the
+        // public Java API — no Toolkit interception needed.
+        try {
+            java.awt.image.BufferedImage img = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(is));
+            if (img == null) throw new RuntimeException("");
+            int width = img.getWidth();
+            int height = img.getHeight();
+            if (width < 0 || height < 0) throw new RuntimeException("");
+            int[] pixels = new int[width * height];
+            img.getRGB(0, 0, width, height, pixels, 0, width);
+            return Class348_Sub8.aHa6654.method3662(width, pixels, (byte) 94, 0, width, height);
+        } catch (java.io.IOException ioexception) {
+            throw new RuntimeException(ioexception);
         }
     }
 
