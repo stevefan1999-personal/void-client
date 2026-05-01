@@ -274,6 +274,16 @@ public class OpenGL {
               lastW = dw;
               lastH = dh;
               final int fw = dw, fh = dh;
+              // Drive the obfuscated client's static viewport ints directly:
+              //   Class92.anInt1524    holds the canvas width  (default 765)
+              //   ha_Sub2.anInt7666    holds the canvas height (default 503)
+              // Class215 / Class286_Sub5 / Class367_Sub11 read these every
+              // frame and propagate them into Class321.anInt4017 /
+              // Class348_Sub42_Sub8_Sub2.anInt10432 plus glViewport. Reflect
+              // because nativeport doesn't reference obfuscated classes by
+              // name (their compile order is client -> nativeport, not the
+              // reverse), so direct access would create a circular dep.
+              setObfuscatedSize(fw, fh);
               javax.swing.SwingUtilities.invokeLater(new Runnable() {
                 public void run() {
                   canvas.setSize(fw, fh);
@@ -382,6 +392,31 @@ public class OpenGL {
     }, "void-client-input-pump");
     this.inputPump.setDaemon(true);
     this.inputPump.start();
+  }
+
+  // Reflect into the obfuscated client's static width/height fields. Cached on
+  // first lookup so the resize tick is one volatile read + two field sets.
+  private static java.lang.reflect.Field obfWidthField;
+  private static java.lang.reflect.Field obfHeightField;
+  private static boolean obfFieldsResolved;
+  private static void setObfuscatedSize(int w, int h) {
+    if (!obfFieldsResolved) {
+      try {
+        obfWidthField = Class.forName("Class92").getDeclaredField("anInt1524");
+        obfHeightField = Class.forName("ha_Sub2").getDeclaredField("anInt7666");
+        obfWidthField.setAccessible(true);
+        obfHeightField.setAccessible(true);
+      } catch (Throwable t) {
+        // Unobfuscated names aren't present (CheerpJ test harness?) — silently skip.
+      }
+      obfFieldsResolved = true;
+    }
+    try {
+      if (obfWidthField != null) obfWidthField.setInt(null, w);
+      if (obfHeightField != null) obfHeightField.setInt(null, h);
+    } catch (Throwable t) {
+      /* swallow — resize sync is best-effort */
+    }
   }
 
   private void stopInputPump() {
