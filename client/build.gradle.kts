@@ -21,6 +21,12 @@ java {
             resources.srcDirs("resources")
         }
     }
+    // Source/target stay at 8 because the obfuscated client uses APIs removed in JDK 9+
+    // (Component.getPeer in Class134/Callback_Sub1, JSObject.getWindow in Class224,
+    // sun.net.www.protocol.http.AuthenticationInfo in Class272_Sub2). Those paths are
+    // browser/Windows-only and never reached on standalone Linux, but the bytecode
+    // verifier still needs to resolve them. Toolchain bump to 21+ stays as a Phase 4
+    // item once the obfuscated client gets a small surgical patch — see DESIGN.md D3.
     toolchain {
         languageVersion.set(JavaLanguageVersion.of(8))
     }
@@ -48,10 +54,8 @@ tasks.shadowJar {
     }
 }
 
-// Must be a 32-bit jre - ideally with jlink
-val jrePath = file("${System.getProperty("user.home")}/.jdks/jdk1.8.0_171/")
-
-// Build a bundle with an in-built 32-bit jre.
+// JDK 21+ runtime image produced by jlink — replaces the historical bundled 32-bit JRE.
+// `./gradlew :client:jlinkBundle` writes a self-contained runtime under build/dist/void-bundle/.
 tasks.register<Zip>("bundleApp") {
     dependsOn(tasks.named("shadowJar"))
 
@@ -62,8 +66,5 @@ tasks.register<Zip>("bundleApp") {
     from(shadowJar.archiveFile) {
         rename { "client.jar" }
         into("void-bundle")
-    }
-    from(jrePath) {
-        into("void-bundle/jre")
     }
 }

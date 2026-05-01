@@ -28,7 +28,9 @@ public abstract class JSObject {
     public abstract void setSlot(int var1, Object var2) throws JSException;
 
     public static JSObject getWindow(Applet applet) throws JSException {
-        // Browser LiveConnect bridge requires sun.plugin.* which is unavailable in standalone builds.
+        // Browser LiveConnect bridge requires sun.plugin.* which is unavailable in
+        // standalone builds. Class224 (the only caller) is reached only from the
+        // browser-applet boot path, never from Loader.main.
         throw new JSException();
     }
 }
