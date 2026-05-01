@@ -176,20 +176,29 @@ public class OpenGL {
       var6 > 0 ? var6 : 0,
       0
     );
+    // setParent must run on the EDT (it touches AWT internals); create + the
+    // initial releaseContext must run on the CALLING thread so the GL context
+    // becomes free to be made current from whichever thread the obfuscated
+    // client uses for rendering. Keeping create on the EDT pins the context
+    // to AWT-EventQueue-0 and Display.makeCurrent throws when the renderer
+    // thread later tries to attach.
     try {
       runOnEDT(new Runnable() {
         public void run() {
           try {
             Display.setParent(canvas);
-            Display.create(fmt);
           } catch (LWJGLException e) {
-            throw new RuntimeException("init: Display.create failed", e);
+            throw new RuntimeException("init: Display.setParent failed", e);
           }
         }
       });
+      Display.create(fmt);
+      Display.releaseContext();
     } catch (InvocationTargetException e) {
       Throwable cause = e.getCause();
       throw cause instanceof RuntimeException ? (RuntimeException) cause : new RuntimeException(cause);
+    } catch (LWJGLException e) {
+      throw new RuntimeException("init: Display.create failed", e);
     } catch (Exception e) {
       throw new RuntimeException("init: failed to create GL context", e);
     }

@@ -38,6 +38,13 @@ final class Class348_Sub6 extends Class348 {
         try {
             anInt6639++;
             if (i != 20) anInt6633 = -118;
+            // Software-3D rasterizer is intentionally unavailable in the pure-Java port:
+            // its native methods live in obfuscated client classes (oa.java etc.) and
+            // there is no Java replacement. Return false so the renderer-picker in
+            // ha.method3692 falls through to the GL toolkit (Class262 / ha_Sub2).
+            if ("sw3d".equals(string)) {
+                return false;
+            }
             Class var_class_0_ = ((Class) Player.aHashtable10565.get(string));
             if (var_class_0_ != null) {
                 return var_class_0_.getClassLoader() == var_class.getClassLoader();
