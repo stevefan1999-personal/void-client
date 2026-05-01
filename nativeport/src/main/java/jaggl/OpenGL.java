@@ -701,8 +701,22 @@ public class OpenGL {
   public static final void glFrustum(double var0, double var2, double var4, double var6, double var8, double var10) {
     GL11.glFrustum(var0, var2, var4, var6, var8, var10);
   }
-  public static final void glViewport(int var0, int var1, int var2, int var3) { GL11.glViewport(var0, var1, var2, var3); }
-  public static final void glScissor(int var0, int var1, int var2, int var3) { GL11.glScissor(var0, var1, var2, var3); }
+  // Track the last viewport + scissor enable so glClear can be auto-scissored
+  // to the viewport rect when the obfuscated client hasn't enabled scissor
+  // itself. Without this, glClear wipes the entire framebuffer, including
+  // the per-frame full-window black border the attachPeer hook drew, so the
+  // area outside the game's 765x503 viewport flickers with whatever colour
+  // the game happens to be clearing to.
+  private static int vpX, vpY, vpW, vpH;
+  private static boolean scissorEnabled;
+
+  public static final void glViewport(int var0, int var1, int var2, int var3) {
+    vpX = var0; vpY = var1; vpW = var2; vpH = var3;
+    GL11.glViewport(var0, var1, var2, var3);
+  }
+  public static final void glScissor(int var0, int var1, int var2, int var3) {
+    GL11.glScissor(var0, var1, var2, var3);
+  }
 
   public static final void glLoadMatrixf(float[] var0, int var1) {
     GL11.glLoadMatrix(slice(var0, var1));
@@ -742,7 +756,21 @@ public class OpenGL {
   public static final int glGetError() { return GL11.glGetError(); }
   public static final void glPushAttrib(int var0) { GL11.glPushAttrib(var0); }
   public static final void glPopAttrib() { GL11.glPopAttrib(); }
-  public static final void glClear(int var0) { GL11.glClear(var0); }
+  // Auto-scissor every glClear that the obfuscated client issues without an
+  // active scissor box, so clears stay scoped to the current viewport rect
+  // (the game's 765x503 area). The framebuffer region outside the viewport
+  // therefore retains whatever attachPeer drew at frame start (solid black),
+  // instead of being wiped by an unscoped clear and showing flicker.
+  public static final void glClear(int var0) {
+    if (!scissorEnabled && vpW > 0 && vpH > 0) {
+      GL11.glScissor(vpX, vpY, vpW, vpH);
+      GL11.glEnable(GL11.GL_SCISSOR_TEST);
+      GL11.glClear(var0);
+      GL11.glDisable(GL11.GL_SCISSOR_TEST);
+    } else {
+      GL11.glClear(var0);
+    }
+  }
   public static final void glClearColor(float var0, float var1, float var2, float var3) { GL11.glClearColor(var0, var1, var2, var3); }
   public static final void glClearDepth(float var0) { GL11.glClearDepth(var0); }
   public static final void glDepthFunc(int var0) { GL11.glDepthFunc(var0); }
@@ -752,8 +780,14 @@ public class OpenGL {
   public static final void glStencilOp(int var0, int var1, int var2) { GL11.glStencilOp(var0, var1, var2); }
   public static final void glAlphaFunc(int var0, float var1) { GL11.glAlphaFunc(var0, var1); }
   public static final void glBlendFunc(int var0, int var1) { GL11.glBlendFunc(var0, var1); }
-  public static final void glEnable(int var0) { GL11.glEnable(var0); }
-  public static final void glDisable(int var0) { GL11.glDisable(var0); }
+  public static final void glEnable(int var0) {
+    if (var0 == GL11.GL_SCISSOR_TEST) scissorEnabled = true;
+    GL11.glEnable(var0);
+  }
+  public static final void glDisable(int var0) {
+    if (var0 == GL11.GL_SCISSOR_TEST) scissorEnabled = false;
+    GL11.glDisable(var0);
+  }
   public static final void glEnableClientState(int var0) { GL11.glEnableClientState(var0); }
   public static final void glDisableClientState(int var0) { GL11.glDisableClientState(var0); }
   public static final void glReadBuffer(int var0) { GL11.glReadBuffer(var0); }
