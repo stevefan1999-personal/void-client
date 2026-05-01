@@ -222,10 +222,11 @@ public class OpenGL {
       }
       Display.setDisplayMode(new DisplayMode(width, height));
       Display.setTitle("Void Client");
-      // Non-resizable: the obfuscated client renders at a fixed canvas size
-      // and has no resize-handling code path; resizing the LWJGL window would
-      // produce the same misaligned-render artefact this fix targets.
-      Display.setResizable(false);
+      // Resizable: the input pump watcher syncs Display dimensions back into
+      // the AWT canvas (canvas.setSize + ComponentEvent dispatch) so the
+      // obfuscated client's per-frame viewport / setSize logic picks up the
+      // new size and the game renders at the full window dimensions.
+      Display.setResizable(true);
       Display.create(fmt);
       Display.releaseContext();
     } catch (LWJGLException e) {
@@ -255,10 +256,32 @@ public class OpenGL {
       private int lastMouseX = -1, lastMouseY = -1;
       private int buttonsDown;
       public void run() {
+        int lastW = -1, lastH = -1;
         while (inputPumpRunning) {
           try {
             if (Display.isCloseRequested()) {
               System.exit(0);
+            }
+            // Forward Display resize to the AWT canvas: setSize + dispatch a
+            // COMPONENT_RESIZED event so any obfuscated-client listener
+            // (Applet_Sub1, Class348_Sub*) and the per-frame viewport reader
+            // (Class321/Class348_Sub42_Sub8_Sub2) pick up the new dimensions.
+            int dw = Display.getWidth(), dh = Display.getHeight();
+            if (dw > 0 && dh > 0 && (dw != lastW || dh != lastH)) {
+              lastW = dw;
+              lastH = dh;
+              final int fw = dw, fh = dh;
+              javax.swing.SwingUtilities.invokeLater(new Runnable() {
+                public void run() {
+                  canvas.setSize(fw, fh);
+                  canvas.setPreferredSize(new java.awt.Dimension(fw, fh));
+                  java.awt.event.ComponentEvent ev = new java.awt.event.ComponentEvent(
+                      canvas, java.awt.event.ComponentEvent.COMPONENT_RESIZED);
+                  for (java.awt.event.ComponentListener l : canvas.getComponentListeners()) {
+                    l.componentResized(ev);
+                  }
+                }
+              });
             }
             while (Mouse.next()) dispatchMouse(canvas);
             while (Keyboard.next()) dispatchKey(canvas);
