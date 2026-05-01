@@ -181,6 +181,12 @@ public abstract class Applet_Sub1 extends Applet implements Runnable, FocusListe
 
     synchronized void method87(byte i) {
         if (i > -11) paint(null);
+        // Pure-Java port: once jaggl.OpenGL.createSurfaceCanvas has installed
+        // an AWTGLCanvas, leave it in place. Subsequent method87 calls (mode
+        // change, loading transition) must NOT recreate the canvas, because
+        // that would destroy the live GL context bound to the game thread.
+        // See docs/research/07-lwjgl2-awtglcanvas-integration.md.
+        if (Class305.aCanvas3869 instanceof org.lwjgl.opengl.AWTGLCanvas) return;
         if (Class305.aCanvas3869 != null) {
             Class305.aCanvas3869.removeFocusListener(this);
             Class305.aCanvas3869.getParent().setBackground(Color.black);
@@ -195,7 +201,11 @@ public abstract class Applet_Sub1 extends Applet implements Runnable, FocusListe
             } else container = Class52.aFrame4904;
         } else container = Class34.aFrame476;
         container.setLayout(null);
-        Class305.aCanvas3869 = new Canvas_Sub1(this);
+        // Pure-Java port: substitute jaggl.OpenGL's AWTGLCanvas for Canvas_Sub1.
+        // Same Canvas-typed slot, but the AWTGLCanvas owns a real GL drawable
+        // and resizes natively with the JFrame's BorderLayout — no input pump,
+        // no viewport scaling shim required.
+        Class305.aCanvas3869 = jaggl.OpenGL.createSurfaceCanvas(this);
         container.add(Class305.aCanvas3869);
         Class305.aCanvas3869.setSize(Class321.anInt4017, Class348_Sub42_Sub8_Sub2.anInt10432);
         Class305.aCanvas3869.setVisible(true);

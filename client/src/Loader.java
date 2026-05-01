@@ -132,53 +132,21 @@ public class Loader extends Applet {
 
     void startClient() {
         try {
-            // Force jaggl.OpenGL.<clinit> to run BEFORE anything (including the
-            // watchForDisplay daemon below) touches org.lwjgl.opengl.Display. The
-            // OpenGL class extracts the bundled lwjgl/lwjgl64 natives to a temp
-            // dir and sets org.lwjgl.librarypath; without this Class.forName,
-            // Display.<clinit> -> Sys.<clinit> -> System.loadLibrary("lwjgl64")
-            // fires while java.library.path is still unaware of the bundled
-            // natives, leaving Display poisoned with NoClassDefFoundError for
-            // the rest of the JVM lifetime.
+            // Force jaggl.OpenGL.<clinit> early so it can extract the bundled
+            // LWJGL/OpenAL natives to a temp dir and point
+            // org.lwjgl.librarypath at it BEFORE the obfuscated client's
+            // Applet_Sub1.method87 calls jaggl.OpenGL.createSurfaceCanvas
+            // (which constructs an AWTGLCanvas → org.lwjgl.Sys.<clinit> →
+            // System.loadLibrary("lwjgl64")). Without this, the loader can't
+            // find the natives on java.library.path.
             Class.forName("jaggl.OpenGL");
             Applet_Sub1.provideLoaderApplet(this);
             client var_client = new client();
             var_client.init();
             var_client.start();
-            watchForDisplay();
         } catch (Exception e) {
             e.printStackTrace();
         }
-    }
-
-    // The :nativeport jaggl.OpenGL replacement creates a standalone LWJGL window
-    // (Display.create() with no AWT parent) on JDK 21+ because Display.setParent
-    // is incompatible with the post-JDK-9 AWT peer model. Once that window is up,
-    // hide the loader's JFrame so the user sees only the LWJGL render surface.
-    // Done from a daemon poll thread because the obfuscated client doesn't expose
-    // a "GL ready" callback.
-    private void watchForDisplay() {
-        Thread watcher = new Thread(new Runnable() {
-            public void run() {
-                try {
-                    while (true) {
-                        if (org.lwjgl.opengl.Display.isCreated() && aJFrame2 != null && aJFrame2.isVisible()) {
-                            javax.swing.SwingUtilities.invokeLater(new Runnable() {
-                                public void run() { aJFrame2.setVisible(false); }
-                            });
-                            return;
-                        }
-                        Thread.sleep(100);
-                    }
-                } catch (InterruptedException ie) {
-                    /* shutdown */
-                } catch (Throwable t) {
-                    /* never let the watcher kill anything */
-                }
-            }
-        }, "void-client-display-watcher");
-        watcher.setDaemon(true);
-        watcher.start();
     }
 
     @Override
