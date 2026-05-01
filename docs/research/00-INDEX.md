@@ -13,6 +13,8 @@ Per-binary reverse-engineering writeups. Each file documents one native lib in e
 | 05 | `05-jagtheora-codec.md` | `libjagtheora.so` (**absent** on Linux) | `jagtheora.theora.*`, `jagtheora.vorbis.*`, `jagtheora.ogg.*` | TODO — Phase 3 (jheora candidate) |
 | 06 | `06-build634-resizable-ui-mode.md` | n/a (engine-internal) | `Class85.method830`, `Class215.method1580`, `Class286_Sub5.method2158` — native screen-mode dispatcher | **DOCUMENTED** — informs LWJGL 2 integration |
 | 07 | `07-lwjgl2-awtglcanvas-integration.md` | `libjawt.so` (JDK-bundled) | `org.lwjgl.opengl.AWTGLCanvas` — LWJGL 2 AWT-embedded surface | **DOCUMENTED** — replaces standalone-Display approach |
+| 08 | `08-browsercraft-cheerpj-architecture.md` | `liblwjgl.so` + `gl4es.wasm` | CheerpJ JS init → JAWT-backed `<canvas>` peer; LWJGL 2.9.3 jar shipped unchanged | **DOCUMENTED** — Browsercraft submodule trace |
+| 09 | `09-cheerpj-native-extension-strategy.md` | n/a (deploy strategy) | three native-loading modes (ELF→WASM, pre-built `.wasm`, pure-Java) and per-lib mapping for void-client | **DOCUMENTED** — drives Phase 4 CheerpJ deploy |
 
 ## Writeup template
 

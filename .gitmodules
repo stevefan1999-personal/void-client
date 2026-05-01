@@ -1,0 +1,3 @@
+[submodule "browsercraft"]
+	path = browsercraft
+	url = https://github.com/leaningtech/browsercraft
