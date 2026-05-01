@@ -206,7 +206,14 @@ public class OpenGL {
 
   public final void swapBuffers() {
     if (glCanvas == null) return;
-    try { glCanvas.swapBuffers(); } catch (LWJGLException ignored) {}
+    try {
+      glCanvas.swapBuffers();
+      // Release after every swap so EDT auto-paints (which call makeCurrent
+      // before paintGL) don't throw "Thread X already has the context current".
+      // The obfuscated client's per-frame loop calls b() (= makeCurrent) at
+      // the top of each frame anyway, so reacquisition is implicit.
+      glCanvas.releaseContext();
+    } catch (LWJGLException ignored) {}
   }
 
   // AWT layout drives the canvas size; the obfuscated client picks up new
