@@ -247,8 +247,14 @@ public final class CubeSphereDemo {
       // skip Mouse there.
       if (cheerpJ) {
         if (!mouseInited) {
-          try { Mouse.create(); mouseInited = true; }
-          catch (LWJGLException e) { System.err.println("[demo] Mouse.create: " + e); }
+          try {
+            Mouse.create();
+            System.out.println("[demo] Mouse.create OK; created=" + Mouse.isCreated()
+                + " buttons=" + Mouse.getButtonCount());
+            mouseInited = true;
+          } catch (LWJGLException e) {
+            System.err.println("[demo] Mouse.create: " + e);
+          }
         }
         if (mouseInited) pollLwjglMouse();
       }
@@ -276,8 +282,9 @@ public final class CubeSphereDemo {
     OpenGL.glClear(0x4100);          // GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT
     OpenGL.glEnable(0x0B71);         // GL_DEPTH_TEST
 
-    if (wireframe) OpenGL.glPolygonMode(0x0408, 0x1B01); // GL_FRONT_AND_BACK, GL_LINE
-    else           OpenGL.glPolygonMode(0x0408, 0x1B02); // GL_FILL
+    // glPolygonMode is a no-op under WebGL ES 2.0 (gl4es target). Wireframe
+    // is implemented inside drawCube/drawSphere by emitting GL_LINES /
+    // GL_LINE_STRIP geometry directly when the toggle is on.
 
     // Projection: live FOV from Swing slider, aspect = w/h, near=0.1, far=100.
     float aspect = (float) w / Math.max(1, h);
@@ -319,19 +326,34 @@ public final class CubeSphereDemo {
   private static void drawCube(float cx, float cy, float cz) {
     OpenGL.glPushMatrix();
     OpenGL.glTranslatef(cx, cy, cz);
-    // GL_TRIANGLES instead of GL_QUADS — gl4es under CheerpJ targets WebGL
-    // ES 2.0 which has no quad primitive, and gl4es's quad-to-triangle
-    // emulation breaks under glPolygonMode(GL_LINE). Triangles render
-    // correctly in both fill and wireframe.
-    OpenGL.glBegin(0x0004);          // GL_TRIANGLES
-    cubeFaceTri(0.9f, 0.2f, 0.2f,  1,-1,-1,  1, 1,-1,  1, 1, 1,  1,-1, 1);  // +X red
-    cubeFaceTri(0.2f, 0.8f, 0.9f, -1,-1, 1, -1, 1, 1, -1, 1,-1, -1,-1,-1);  // -X cyan
-    cubeFaceTri(0.3f, 0.9f, 0.3f, -1, 1,-1, -1, 1, 1,  1, 1, 1,  1, 1,-1);  // +Y green
-    cubeFaceTri(0.9f, 0.3f, 0.8f, -1,-1, 1, -1,-1,-1,  1,-1,-1,  1,-1, 1);  // -Y magenta
-    cubeFaceTri(0.95f,0.85f,0.2f, -1,-1, 1,  1,-1, 1,  1, 1, 1, -1, 1, 1);  // +Z yellow
-    cubeFaceTri(0.55f,0.25f,0.85f, 1,-1,-1, -1,-1,-1, -1, 1,-1,  1, 1,-1);  // -Z purple
-    OpenGL.glEnd();
+    if (wireframe) {
+      // Emit cube edges as GL_LINES. gl4es under CheerpJ ignores
+      // glPolygonMode(GL_LINE) because WebGL ES 2.0 has no polygon-fill
+      // mode toggle — explicit line geometry is the portable path.
+      OpenGL.glColor3f(0.9f, 0.95f, 1.0f);
+      OpenGL.glBegin(0x0001);        // GL_LINES
+      cubeEdge(-1,-1,-1,  1,-1,-1); cubeEdge( 1,-1,-1,  1,-1, 1);
+      cubeEdge( 1,-1, 1, -1,-1, 1); cubeEdge(-1,-1, 1, -1,-1,-1);
+      cubeEdge(-1, 1,-1,  1, 1,-1); cubeEdge( 1, 1,-1,  1, 1, 1);
+      cubeEdge( 1, 1, 1, -1, 1, 1); cubeEdge(-1, 1, 1, -1, 1,-1);
+      cubeEdge(-1,-1,-1, -1, 1,-1); cubeEdge( 1,-1,-1,  1, 1,-1);
+      cubeEdge( 1,-1, 1,  1, 1, 1); cubeEdge(-1,-1, 1, -1, 1, 1);
+      OpenGL.glEnd();
+    } else {
+      OpenGL.glBegin(0x0004);        // GL_TRIANGLES
+      cubeFaceTri(0.9f, 0.2f, 0.2f,  1,-1,-1,  1, 1,-1,  1, 1, 1,  1,-1, 1);  // +X red
+      cubeFaceTri(0.2f, 0.8f, 0.9f, -1,-1, 1, -1, 1, 1, -1, 1,-1, -1,-1,-1);  // -X cyan
+      cubeFaceTri(0.3f, 0.9f, 0.3f, -1, 1,-1, -1, 1, 1,  1, 1, 1,  1, 1,-1);  // +Y green
+      cubeFaceTri(0.9f, 0.3f, 0.8f, -1,-1, 1, -1,-1,-1,  1,-1,-1,  1,-1, 1);  // -Y magenta
+      cubeFaceTri(0.95f,0.85f,0.2f, -1,-1, 1,  1,-1, 1,  1, 1, 1, -1, 1, 1);  // +Z yellow
+      cubeFaceTri(0.55f,0.25f,0.85f, 1,-1,-1, -1,-1,-1, -1, 1,-1,  1, 1,-1);  // -Z purple
+      OpenGL.glEnd();
+    }
     OpenGL.glPopMatrix();
+  }
+
+  private static void cubeEdge(float x0, float y0, float z0, float x1, float y1, float z1) {
+    OpenGL.glVertex3f(x0, y0, z0); OpenGL.glVertex3f(x1, y1, z1);
   }
 
   private static void cubeFaceTri(float r, float g, float b,
@@ -392,19 +414,31 @@ public final class CubeSphereDemo {
     int stride = 3 * 4;
     int rowVerts = SPHERE_LON + 1;
 
-    for (int i = 0; i < SPHERE_LAT; i++) {
-      OpenGL.glBegin(0x0005);        // GL_TRIANGLE_STRIP
-      // Per-band hue so latitude bands are visually distinct without
-      // requiring a lighting setup.
-      float hue = (float) i / SPHERE_LAT;
-      OpenGL.glColor3f(0.4f + 0.6f * hue, 0.3f + 0.5f * (1f - hue), 0.7f);
-      for (int j = 0; j <= SPHERE_LON; j++) {
-        int rowA = (i)     * rowVerts + j;
-        int rowB = (i + 1) * rowVerts + j;
-        emit(bb, rowA, stride);
-        emit(bb, rowB, stride);
+    if (wireframe) {
+      OpenGL.glColor3f(0.95f, 0.6f, 0.95f);
+      // Latitude rings (parallels)
+      for (int i = 0; i <= SPHERE_LAT; i++) {
+        OpenGL.glBegin(0x0003);      // GL_LINE_STRIP
+        for (int j = 0; j <= SPHERE_LON; j++) emit(bb, i * rowVerts + j, stride);
+        OpenGL.glEnd();
       }
-      OpenGL.glEnd();
+      // Longitude rings (meridians)
+      for (int j = 0; j <= SPHERE_LON; j += 2) {
+        OpenGL.glBegin(0x0003);      // GL_LINE_STRIP
+        for (int i = 0; i <= SPHERE_LAT; i++) emit(bb, i * rowVerts + j, stride);
+        OpenGL.glEnd();
+      }
+    } else {
+      for (int i = 0; i < SPHERE_LAT; i++) {
+        OpenGL.glBegin(0x0005);      // GL_TRIANGLE_STRIP
+        float hue = (float) i / SPHERE_LAT;
+        OpenGL.glColor3f(0.4f + 0.6f * hue, 0.3f + 0.5f * (1f - hue), 0.7f);
+        for (int j = 0; j <= SPHERE_LON; j++) {
+          emit(bb, (i)     * rowVerts + j, stride);
+          emit(bb, (i + 1) * rowVerts + j, stride);
+        }
+        OpenGL.glEnd();
+      }
     }
     OpenGL.glPopMatrix();
   }

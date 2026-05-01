@@ -55,8 +55,10 @@ tasks.named<JavaExec>("run") {
 tasks.named<com.github.jengelman.gradle.plugins.shadow.tasks.ShadowJar>("shadowJar") {
     archiveBaseName.set("cube-sphere-demo")
     archiveClassifier.set("")
-    minimize {
-        // Keep all jaggl/jaclib classes — they're the validation surface.
-        exclude(dependency("project::nativeport"))
-    }
+    // Do NOT minimize. shadowJar's minimize() strips the lwjgl-platform
+    // jars because they contain no .class entries (only resources like
+    // lwjgl64.dll / liblwjgl64.so / liblwjgl.dylib at the jar root).
+    // Without those resources, OpenGL.<clinit>'s extractNatives can't find
+    // the per-OS native to dump to the temp dir, and LWJGL's Sys.<clinit>
+    // throws "no lwjgl64 in java.library.path" on desktop.
 }
