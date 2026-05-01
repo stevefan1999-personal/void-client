@@ -1,40 +1,51 @@
 /*
- * Pure-Java reimplementation of jaggl.OpenGL — a thin LWJGL 3 facade.
- * The obfuscated client links by symbol at runtime; every public/static/final
- * modifier and signature here must match the original native shim bit-exactly.
+ * Pure-Java reimplementation of jaggl.OpenGL — a thin LWJGL 2 facade.
+ *
+ * Targeted at LWJGL 2.9.3 because CheerpJ (JVM-in-WASM) has a WebGL emulation
+ * layer for LWJGL 2's JNI surface but not for LWJGL 3. The obfuscated client
+ * links by symbol at runtime, so every public/static/final/synchronized
+ * modifier and method signature here must match the original native shim
+ * bit-exactly.
+ *
+ * Lifecycle: org.lwjgl.opengl.Display.setParent(Canvas) reparents the GL
+ * context to the AWT canvas the obfuscated client passes in via init().
+ * Display owns the GL context for the JVM, so a single OpenGL instance is
+ * effectively the GL context handle. The synthetic "peer" long stays
+ * non-zero while the context is live so the obfuscated client's null checks
+ * pass.
  */
 package jaggl;
 
 import java.awt.Canvas;
+import java.lang.reflect.InvocationTargetException;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
-import java.util.Hashtable;
 import java.util.HashMap;
+import java.util.Hashtable;
 import java.util.Map;
 
+import javax.swing.SwingUtilities;
+
+import org.lwjgl.BufferUtils;
+import org.lwjgl.LWJGLException;
+import org.lwjgl.opengl.ARBBufferObject;
 import org.lwjgl.opengl.ARBDrawBuffers;
-import org.lwjgl.opengl.ARBMultitexture;
+import org.lwjgl.opengl.ARBProgram;
 import org.lwjgl.opengl.ARBShaderObjects;
 import org.lwjgl.opengl.ARBVertexBufferObject;
 import org.lwjgl.opengl.ARBVertexProgram;
+import org.lwjgl.opengl.Display;
 import org.lwjgl.opengl.EXTFramebufferBlit;
 import org.lwjgl.opengl.EXTFramebufferMultisample;
 import org.lwjgl.opengl.EXTFramebufferObject;
-import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
-import org.lwjgl.opengl.GL14;
-import org.lwjgl.opengl.GL15;
-import org.lwjgl.opengl.awt.GLData;
-import org.lwjgl.opengl.awt.PlatformGLCanvas;
-import org.lwjgl.opengl.awt.PlatformLinuxGLCanvas;
-import org.lwjgl.opengl.awt.PlatformMacOSXGLCanvas;
-import org.lwjgl.opengl.awt.PlatformWin32GLCanvas;
-import org.lwjgl.system.MemoryStack;
-import org.lwjgl.system.MemoryUtil;
-import org.lwjgl.system.Platform;
+import org.lwjgl.opengl.PixelFormat;
+
+import jaclib.memory.heap.NativeHeap;
 
 public class OpenGL {
   private Thread a;
@@ -42,33 +53,16 @@ public class OpenGL {
   private Hashtable c;
   long peer;
 
-  // Per-instance JAWT/GLX bridge. The obfuscated client builds one OpenGL per Canvas;
-  // these stay null until init() and are torn back down in release().
-  private PlatformGLCanvas platformCanvas;
+  // Per-instance GL surface bookkeeping. LWJGL 2's Display owns the GL context
+  // for the entire JVM; we keep the canvas reference to detect re-init and to
+  // unwind setParent on release.
   private Canvas surface;
-  private long context;
+  private boolean displayCreated;
 
-  // GL.createCapabilities() must run once per (thread, context) pair so LWJGL can
-  // pick up the per-thread function-pointer table. The original native shim relied on
-  // GLX's automatic dispatch table; we have to drive it from Java.
-  private final java.util.Set<Thread> capsInitialised =
-      java.util.Collections.synchronizedSet(new java.util.HashSet<Thread>());
-
-  // Cache of buffers returned by glMapBufferARB so glUnmapBufferARB can locate them.
-  // The native shim relied on the GL driver tracking the mapping per-target; we do it here.
+  // Cache of buffers returned by glMapBufferARB so glUnmapBufferARB can locate
+  // them. The native shim relied on the GL driver tracking the mapping per-target;
+  // we do it here.
   private static final Map<Integer, ByteBuffer> mappedBuffers = new HashMap<Integer, ByteBuffer>();
-
-  // Build a fresh PlatformGLCanvas for the running OS. Mirrors the switch in
-  // org.lwjgl.opengl.awt.AWTGLCanvas#createPlatformCanvas (which is private).
-  private static PlatformGLCanvas newPlatformCanvas() {
-    switch (Platform.get()) {
-      case WINDOWS: return new PlatformWin32GLCanvas();
-      case LINUX:   return new PlatformLinuxGLCanvas();
-      case MACOSX:  return new PlatformMacOSXGLCanvas();
-      default:
-        throw new UnsupportedOperationException("Platform " + Platform.get() + " has no lwjgl3-awt backend");
-    }
-  }
 
   public final synchronized boolean a() {
     if (this.a != Thread.currentThread()) {
@@ -114,107 +108,106 @@ public class OpenGL {
     return this.c.containsKey(string);
   }
 
-  // --- Lifecycle: bridge to lwjgl3-awt's PlatformGLCanvas (GLX on Linux, WGL on Windows, NSGL on macOS). ---
+  // --- Lifecycle: bridge to LWJGL 2's Display.setParent(Canvas) (GLX/WGL/NSGL underneath). ---
 
-  // Build a GLData from the obfuscated client's hint tuple (bpp, depthBits, stencilBits).
-  // bpp covers RGBA — split evenly between RGB with alpha taking the remainder so
-  // 32-bpp ⇒ R8G8B8A8, 24-bpp ⇒ R8G8B8A0, anything else falls back to driver defaults.
-  private static GLData buildGLData(int bpp, int depthBits, int stencilBits) {
-    GLData data = new GLData();
-    data.doubleBuffer = true;
-    if (bpp >= 24) {
-      data.redSize = 8;
-      data.greenSize = 8;
-      data.blueSize = 8;
-      data.alphaSize = bpp >= 32 ? 8 : 0;
+  // Display.setParent must run on the EDT because it touches AWT internals;
+  // the obfuscated client's first init() call comes from a non-EDT thread.
+  private static void runOnEDT(Runnable r) throws Exception {
+    if (SwingUtilities.isEventDispatchThread()) {
+      r.run();
+    } else {
+      SwingUtilities.invokeAndWait(r);
     }
-    if (depthBits > 0) data.depthSize = depthBits;
-    if (stencilBits > 0) data.stencilSize = stencilBits;
-    return data;
   }
 
   public final long init(Canvas var1, int var2, int var3, int var4, int var5, int var6, int var7) {
     if (var1 == null) throw new IllegalArgumentException("init: surface canvas is null");
-    if (this.context != 0L) throw new IllegalStateException("init: GL context already created on this OpenGL instance");
-    PlatformGLCanvas pgl = newPlatformCanvas();
-    GLData attribs = buildGLData(var4, var5, var6);
-    GLData effective = new GLData();
-    long ctx;
+    if (this.displayCreated) throw new IllegalStateException("init: GL context already created on this OpenGL instance");
+    final Canvas canvas = var1;
+    final PixelFormat fmt = new PixelFormat(
+      var4 >= 24 ? var4 : 0,
+      var4 >= 32 ? 8 : 0,
+      var5 > 0 ? var5 : 0,
+      var6 > 0 ? var6 : 0,
+      0
+    );
     try {
-      ctx = pgl.create(var1, attribs, effective);
-    } catch (java.awt.AWTException e) {
+      runOnEDT(new Runnable() {
+        public void run() {
+          try {
+            Display.setParent(canvas);
+            Display.create(fmt);
+          } catch (LWJGLException e) {
+            throw new RuntimeException("init: Display.create failed", e);
+          }
+        }
+      });
+    } catch (InvocationTargetException e) {
+      Throwable cause = e.getCause();
+      throw cause instanceof RuntimeException ? (RuntimeException) cause : new RuntimeException(cause);
+    } catch (Exception e) {
       throw new RuntimeException("init: failed to create GL context", e);
     }
-    if (ctx == 0L) {
-      throw new RuntimeException("init: PlatformGLCanvas.create returned 0");
-    }
-    this.platformCanvas = pgl;
-    this.surface = var1;
-    this.context = ctx;
-    this.peer = ctx;
-    return ctx;
+    this.surface = canvas;
+    this.displayCreated = true;
+    // Synthetic non-zero peer satisfies the obfuscated client's null checks.
+    this.peer = 1L;
+    return this.peer;
   }
 
   public final boolean setSurface(long var1) {
-    // Re-bind an existing context to the current thread. The obfuscated client passes back
-    // the same handle init() returned, so we ignore var1 and use our stored context.
-    if (this.platformCanvas == null || this.context == 0L) return false;
+    // Re-bind context to current thread. LWJGL 2's Display tracks the active
+    // thread internally; makeCurrent re-targets if needed.
+    if (!this.displayCreated) return false;
     try {
-      this.platformCanvas.lock();
-    } catch (java.awt.AWTException e) {
+      Display.makeCurrent();
+      return true;
+    } catch (LWJGLException e) {
       return false;
     }
-    if (!this.platformCanvas.makeCurrent(this.context)) {
-      try { this.platformCanvas.unlock(); } catch (java.awt.AWTException ignored) {}
-      return false;
-    }
-    if (this.capsInitialised.add(Thread.currentThread())) {
-      GL.createCapabilities();
-    }
-    return true;
   }
 
   private final boolean attachPeer() {
-    return setSurface(this.context);
+    return setSurface(this.peer);
   }
 
   private final void detachPeer() {
-    if (this.platformCanvas == null) return;
-    // Releasing the context (makeCurrent(0)) before unlock is the GLX-safe order.
-    this.platformCanvas.makeCurrent(0L);
-    try { this.platformCanvas.unlock(); } catch (java.awt.AWTException ignored) {}
+    if (!this.displayCreated) return;
+    try { Display.releaseContext(); } catch (LWJGLException ignored) {}
   }
 
   public final void swapBuffers() {
-    if (this.platformCanvas == null) return;
-    this.platformCanvas.swapBuffers();
+    if (!this.displayCreated) return;
+    try { Display.swapBuffers(); } catch (LWJGLException ignored) {}
   }
 
   public final void surfaceResized(long var1) {
-    // GLX/WGL pick up the new drawable size on the next makeCurrent; the obfuscated
-    // client follows up with its own glViewport call, so nothing to do here.
+    // LWJGL 2's Display picks up canvas resizes via its component listener;
+    // the obfuscated client re-issues glViewport on its own afterwards.
   }
 
   public final void release() {
-    if (this.platformCanvas != null && this.context != 0L) {
-      this.platformCanvas.deleteContext(this.context);
-      this.platformCanvas.dispose();
+    if (this.displayCreated) {
+      try {
+        runOnEDT(new Runnable() {
+          public void run() {
+            Display.destroy();
+          }
+        });
+      } catch (Exception ignored) {}
     }
-    this.platformCanvas = null;
+    this.displayCreated = false;
     this.surface = null;
-    this.context = 0L;
     this.peer = 0L;
-    this.capsInitialised.clear();
   }
 
   public final long prepareSurface(Canvas var1) {
-    // Pre-frame hook. attachPeer/detachPeer already wrap each GL frame in JAWT lock/unlock
-    // via PlatformGLCanvas, so this stays a no-op. Returning 0 is treated as "no opaque token".
+    // No-op: LWJGL 2 handles AWT lock/unlock inside Display itself.
     return 0L;
   }
 
   public final void releaseSurface(Canvas var1, long var2) {
-    // Symmetric counterpart of prepareSurface — see comment there.
+    // Symmetric counterpart of prepareSurface.
   }
 
   public final void setPbuffer(long var1) {
@@ -234,20 +227,65 @@ public class OpenGL {
   }
 
   public final void setSwapInterval(int var1) {
-    // No-op until AWTGLCanvas is wired; vsync is best-effort and a missing impl shouldn't crash callers.
+    if (this.displayCreated) Display.setSwapInterval(var1);
+  }
+
+  // --- Shared dispatcher helpers: array→direct-buffer marshalling ---
+  // LWJGL 2 only accepts direct Buffers, so every T[] + offset entry has to
+  // be staged through a fresh direct buffer with the offset applied.
+
+  private static IntBuffer slice(int[] arr, int offset) {
+    int len = arr.length - offset;
+    IntBuffer buf = BufferUtils.createIntBuffer(len);
+    buf.put(arr, offset, len);
+    buf.flip();
+    return buf;
+  }
+
+  private static IntBuffer slice(int[] arr, int offset, int len) {
+    IntBuffer buf = BufferUtils.createIntBuffer(len);
+    buf.put(arr, offset, len);
+    buf.flip();
+    return buf;
+  }
+
+  private static FloatBuffer slice(float[] arr, int offset) {
+    int len = arr.length - offset;
+    FloatBuffer buf = BufferUtils.createFloatBuffer(len);
+    buf.put(arr, offset, len);
+    buf.flip();
+    return buf;
+  }
+
+  private static ByteBuffer slice(byte[] arr, int offset) {
+    int len = arr.length - offset;
+    ByteBuffer buf = BufferUtils.createByteBuffer(len);
+    buf.put(arr, offset, len);
+    buf.flip();
+    return buf;
+  }
+
+  private static ByteBuffer slice(byte[] arr, int offset, int len) {
+    ByteBuffer buf = BufferUtils.createByteBuffer(len);
+    buf.put(arr, offset, len);
+    buf.flip();
+    return buf;
   }
 
   // --- Buffer mapping (cache by target so unmap can recover the ByteBuffer) ---
 
   static final long glMapBufferARB(int var0, int var1) {
-    ByteBuffer buf = ARBVertexBufferObject.glMapBufferARB(var0, var1);
+    ByteBuffer buf = ARBVertexBufferObject.glMapBufferARB(var0, var1, null);
     if (buf == null) {
       return 0L;
     }
     synchronized (mappedBuffers) {
       mappedBuffers.put(Integer.valueOf(var0), buf);
     }
-    return MemoryUtil.memAddress(buf);
+    // Synthetic handle: target enum id, since LWJGL 2's address surface is
+    // unreliable inside CheerpJ. The companion MapBuffer.java in this package
+    // resolves it back if the obfuscated client ever reads through it.
+    return ((long) var0) & 0xFFFFFFFFL;
   }
 
   static final boolean glUnmapBufferARB(int var0) {
@@ -257,22 +295,40 @@ public class OpenGL {
     return ARBVertexBufferObject.glUnmapBufferARB(var0);
   }
 
-  // --- Long-as-pointer methods: forward through to native-pointer overloads ---
+  // --- Long-as-pointer methods: synthetic IDs decoded via NativeHeap.lookupBuffer ---
+  // The obfuscated client passes a `long` from NativeHeap.getBufferAddress, which
+  // is a synthetic ID (not a real native pointer) so CheerpJ + LWJGL 2 can both
+  // honour the call. lookupBuffer translates back to the backing ByteBuffer.
 
   public static final void glBufferDataARBa(int var0, int var1, long var2, int var4) {
-    ARBVertexBufferObject.nglBufferDataARB(var0, var1, var2, var4);
+    ByteBuffer src = NativeHeap.lookupBuffer(var2);
+    if (src == null) {
+      // Allocate-without-data form: legal in GL when ptr is null/0.
+      ARBVertexBufferObject.glBufferDataARB(var0, var1, var4);
+      return;
+    }
+    ByteBuffer view = src.duplicate().order(ByteOrder.nativeOrder());
+    view.position(0);
+    view.limit(Math.min(var1, view.capacity()));
+    ARBVertexBufferObject.glBufferDataARB(var0, view, var4);
   }
 
   public static final void glBufferSubDataARBa(int var0, int var1, int var2, long var3) {
-    ARBVertexBufferObject.nglBufferSubDataARB(var0, var1, var2, var3);
+    ByteBuffer src = NativeHeap.lookupBuffer(var3);
+    if (src == null) return;
+    ByteBuffer view = src.duplicate().order(ByteOrder.nativeOrder());
+    view.position(0);
+    view.limit(Math.min(var2, view.capacity()));
+    ARBVertexBufferObject.glBufferSubDataARB(var0, var1, view);
   }
 
+  // VBO-relative offset path: LWJGL 2 has the long-overload directly.
   public static final void glDrawElements(int var0, int var1, int var2, long var3) {
-    GL11.nglDrawElements(var0, var1, var2, var3);
+    GL11.glDrawElements(var0, var1, var2, var3);
   }
 
   public static final void glTexCoordPointer(int var0, int var1, int var2, long var3) {
-    GL11.nglTexCoordPointer(var0, var1, var2, var3);
+    GL11.glTexCoordPointer(var0, var1, var2, var3);
   }
 
   public static final void glVertexPointer(int var0, int var1, int var2, long var3) {
@@ -305,23 +361,12 @@ public class OpenGL {
   public static final void glViewport(int var0, int var1, int var2, int var3) { GL11.glViewport(var0, var1, var2, var3); }
   public static final void glScissor(int var0, int var1, int var2, int var3) { GL11.glScissor(var0, var1, var2, var3); }
 
-  // Element-offset arrays — slice via Buffer.position when offset != 0, else pass array straight through.
   public static final void glLoadMatrixf(float[] var0, int var1) {
-    if (var1 == 0) {
-      GL11.glLoadMatrixf(var0);
-    } else {
-      if (var1 == 0) GL11.glLoadMatrixf(var0);
-      else GL11.glLoadMatrixf(java.util.Arrays.copyOfRange(var0, var1, var0.length));
-    }
+    GL11.glLoadMatrix(slice(var0, var1));
   }
 
   public static final void glMultMatrixf(float[] var0, int var1) {
-    if (var1 == 0) {
-      GL11.glMultMatrixf(var0);
-    } else {
-      if (var1 == 0) GL11.glMultMatrixf(var0);
-      else GL11.glMultMatrixf(java.util.Arrays.copyOfRange(var0, var1, var0.length));
-    }
+    GL11.glMultMatrix(slice(var0, var1));
   }
 
   // --- Drawing primitives ---
@@ -333,9 +378,10 @@ public class OpenGL {
   public static final void glVertex2f(float var0, float var1) { GL11.glVertex2f(var0, var1); }
   public static final void glVertex3f(float var0, float var1, float var2) { GL11.glVertex3f(var0, var1, var2); }
   public static final void glNormal3f(float var0, float var1, float var2) { GL11.glNormal3f(var0, var1, var2); }
-  public static final void glTexCoord2i(int var0, int var1) { GL11.glTexCoord2i(var0, var1); }
+  // LWJGL 2 omits the integer texcoord overloads; dispatch through the float variants.
+  public static final void glTexCoord2i(int var0, int var1) { GL11.glTexCoord2f((float) var0, (float) var1); }
   public static final void glTexCoord2f(float var0, float var1) { GL11.glTexCoord2f(var0, var1); }
-  public static final void glTexCoord3i(int var0, int var1, int var2) { GL11.glTexCoord3i(var0, var1, var2); }
+  public static final void glTexCoord3i(int var0, int var1, int var2) { GL11.glTexCoord3f((float) var0, (float) var1, (float) var2); }
   public static final void glTexCoord3f(float var0, float var1, float var2) { GL11.glTexCoord3f(var0, var1, var2); }
   public static final void glColor3f(float var0, float var1, float var2) { GL11.glColor3f(var0, var1, var2); }
   public static final void glColor4f(float var0, float var1, float var2, float var3) { GL11.glColor4f(var0, var1, var2, var3); }
@@ -377,23 +423,17 @@ public class OpenGL {
   public static final String glGetString(int var0) { return GL11.glGetString(var0); }
 
   public static final void glGetFloatv(int var0, float[] var1, int var2) {
-    if (var2 == 0) {
-      GL11.glGetFloatv(var0, var1);
-      return;
-    }
-    float[] tmp = new float[var1.length - var2];
-    GL11.glGetFloatv(var0, tmp);
-    System.arraycopy(tmp, 0, var1, var2, tmp.length);
+    int len = var1.length - var2;
+    FloatBuffer buf = BufferUtils.createFloatBuffer(len);
+    GL11.glGetFloat(var0, buf);
+    buf.get(var1, var2, len);
   }
 
   public static final void glGetIntegerv(int var0, int[] var1, int var2) {
-    if (var2 == 0) {
-      GL11.glGetIntegerv(var0, var1);
-      return;
-    }
-    int[] tmp = new int[var1.length - var2];
-    GL11.glGetIntegerv(var0, tmp);
-    System.arraycopy(tmp, 0, var1, var2, tmp.length);
+    int len = var1.length - var2;
+    IntBuffer buf = BufferUtils.createIntBuffer(len);
+    GL11.glGetInteger(var0, buf);
+    buf.get(var1, var2, len);
   }
 
   // --- Display lists ---
@@ -408,39 +448,19 @@ public class OpenGL {
 
   public static final void glLightf(int var0, int var1, float var2) { GL11.glLightf(var0, var1, var2); }
   public static final void glLightfv(int var0, int var1, float[] var2, int var3) {
-    if (var3 == 0) {
-      GL11.glLightfv(var0, var1, var2);
-    } else {
-      if (var3 == 0) GL11.glLightfv(var0, var1, var2);
-      else GL11.glLightfv(var0, var1, java.util.Arrays.copyOfRange(var2, var3, var2.length));
-    }
+    GL11.glLight(var0, var1, slice(var2, var3));
   }
   public static final void glLightModelfv(int var0, float[] var1, int var2) {
-    if (var2 == 0) {
-      GL11.glLightModelfv(var0, var1);
-    } else {
-      if (var2 == 0) GL11.glLightModelfv(var0, var1);
-      else GL11.glLightModelfv(var0, java.util.Arrays.copyOfRange(var1, var2, var1.length));
-    }
+    GL11.glLightModel(var0, slice(var1, var2));
   }
   public static final void glMaterialfv(int var0, int var1, float[] var2, int var3) {
-    if (var3 == 0) {
-      GL11.glMaterialfv(var0, var1, var2);
-    } else {
-      if (var3 == 0) GL11.glMaterialfv(var0, var1, var2);
-      else GL11.glMaterialfv(var0, var1, java.util.Arrays.copyOfRange(var2, var3, var2.length));
-    }
+    GL11.glMaterial(var0, var1, slice(var2, var3));
   }
   public static final void glColorMaterial(int var0, int var1) { GL11.glColorMaterial(var0, var1); }
   public static final void glFogi(int var0, int var1) { GL11.glFogi(var0, var1); }
   public static final void glFogf(int var0, float var1) { GL11.glFogf(var0, var1); }
   public static final void glFogfv(int var0, float[] var1, int var2) {
-    if (var2 == 0) {
-      GL11.glFogfv(var0, var1);
-    } else {
-      if (var2 == 0) GL11.glFogfv(var0, var1);
-      else GL11.glFogfv(var0, java.util.Arrays.copyOfRange(var1, var2, var1.length));
-    }
+    GL11.glFog(var0, slice(var1, var2));
   }
 
   // --- Textures (1.1 core + 1.2 3D) ---
@@ -448,134 +468,77 @@ public class OpenGL {
   public static final void glBindTexture(int var0, int var1) { GL11.glBindTexture(var0, var1); }
   public static final void glGenTextures(int var0, int[] var1, int var2) {
     if (var0 <= 0) return;
-    try (MemoryStack stack = MemoryStack.stackPush()) {
-      IntBuffer buf = stack.mallocInt(var0);
-      GL11.glGenTextures(buf);
-      for (int i = 0; i < var0; i++) var1[var2 + i] = buf.get(i);
-    }
+    IntBuffer buf = BufferUtils.createIntBuffer(var0);
+    GL11.glGenTextures(buf);
+    for (int i = 0; i < var0; i++) var1[var2 + i] = buf.get(i);
   }
   public static final void glDeleteTextures(int var0, int[] var1, int var2) {
     if (var0 <= 0) return;
-    try (MemoryStack stack = MemoryStack.stackPush()) {
-      IntBuffer buf = stack.mallocInt(var0);
-      for (int i = 0; i < var0; i++) buf.put(i, var1[var2 + i]);
-      GL11.glDeleteTextures(buf);
-    }
+    GL11.glDeleteTextures(slice(var1, var2, var0));
   }
   public static final void glTexParameteri(int var0, int var1, int var2) { GL11.glTexParameteri(var0, var1, var2); }
   public static final void glTexParameterf(int var0, int var1, float var2) { GL11.glTexParameterf(var0, var1, var2); }
   public static final void glTexEnvi(int var0, int var1, int var2) { GL11.glTexEnvi(var0, var1, var2); }
   public static final void glTexEnvf(int var0, int var1, float var2) { GL11.glTexEnvf(var0, var1, var2); }
   public static final void glTexEnvfv(int var0, int var1, float[] var2, int var3) {
-    if (var3 == 0) {
-      GL11.glTexEnvfv(var0, var1, var2);
-    } else {
-      if (var3 == 0) GL11.glTexEnvfv(var0, var1, var2);
-      else GL11.glTexEnvfv(var0, var1, java.util.Arrays.copyOfRange(var2, var3, var2.length));
-    }
+    GL11.glTexEnv(var0, var1, slice(var2, var3));
   }
   public static final void glTexGeni(int var0, int var1, int var2) { GL11.glTexGeni(var0, var1, var2); }
   public static final void glTexGenfv(int var0, int var1, float[] var2, int var3) {
-    if (var3 == 0) {
-      GL11.glTexGenfv(var0, var1, var2);
-    } else {
-      if (var3 == 0) GL11.glTexGenfv(var0, var1, var2);
-      else GL11.glTexGenfv(var0, var1, java.util.Arrays.copyOfRange(var2, var3, var2.length));
-    }
+    GL11.glTexGen(var0, var1, slice(var2, var3));
   }
 
-  // Texture-upload methods accept a null pixel pointer (legal in GL — allocates storage
-  // with no initial data). Wrapping a null array would NPE in Buffer.wrap; route nulls
-  // straight to LWJGL's null-accepting overload.
+  // glTexImage* with null pixels: legal in GL, allocates storage with no data.
+  // LWJGL 2 has a long-overload that accepts 0L for the same effect.
   public static final void glTexImage1Dub(int var0, int var1, int var2, int var3, int var4, int var5, int var6, byte[] var7, int var8) {
     if (var7 == null) {
-      GL11.glTexImage1D(var0, var1, var2, var3, var4, var5, var6, (ByteBuffer) null);
+      GL11.glTexImage1D(var0, var1, var2, var3, var4, var5, var6, 0L);
     } else {
-      int __len_bb = var7.length - var8;
-
-      java.nio.ByteBuffer __buf_bb = org.lwjgl.system.MemoryUtil.memAlloc(__len_bb);
-
-      try { __buf_bb.put(var7, var8, __len_bb); __buf_bb.flip();
-
-        GL11.glTexImage1D(var0, var1, var2, var3, var4, var5, var6, __buf_bb);
-
-      } finally { org.lwjgl.system.MemoryUtil.memFree(__buf_bb); }
+      GL11.glTexImage1D(var0, var1, var2, var3, var4, var5, var6, slice(var7, var8));
     }
   }
 
   public static final void glTexImage2Df(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, float[] var8, int var9) {
     if (var8 == null) {
-      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, (FloatBuffer) null);
-    } else if (var9 == 0) {
-      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, var8);
+      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, 0L);
     } else {
-      if (var9 == 0) GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, var8);
-      else GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, java.util.Arrays.copyOfRange(var8, var9, var8.length));
+      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, slice(var8, var9));
     }
   }
   public static final void glTexImage2Di(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, int[] var8, int var9) {
     if (var8 == null) {
-      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, (IntBuffer) null);
-    } else if (var9 == 0) {
-      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, var8);
+      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, 0L);
     } else {
-      if (var9 == 0) GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, var8);
-      else GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, java.util.Arrays.copyOfRange(var8, var9, var8.length));
+      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, slice(var8, var9));
     }
   }
   public static final void glTexImage2Dub(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, byte[] var8, int var9) {
     if (var8 == null) {
-      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, (ByteBuffer) null);
+      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, 0L);
     } else {
-      int __len_bb = var8.length - var9;
-
-      java.nio.ByteBuffer __buf_bb = org.lwjgl.system.MemoryUtil.memAlloc(__len_bb);
-
-      try { __buf_bb.put(var8, var9, __len_bb); __buf_bb.flip();
-
-        GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, __buf_bb);
-
-      } finally { org.lwjgl.system.MemoryUtil.memFree(__buf_bb); }
+      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, slice(var8, var9));
     }
   }
 
   public static final void glTexImage3Dub(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, int var8, byte[] var9, int var10) {
     if (var9 == null) {
-      GL12.glTexImage3D(var0, var1, var2, var3, var4, var5, var6, var7, var8, (ByteBuffer) null);
+      GL12.glTexImage3D(var0, var1, var2, var3, var4, var5, var6, var7, var8, 0L);
     } else {
-      int __len_bb = var9.length - var10;
-
-      java.nio.ByteBuffer __buf_bb = org.lwjgl.system.MemoryUtil.memAlloc(__len_bb);
-
-      try { __buf_bb.put(var9, var10, __len_bb); __buf_bb.flip();
-
-        GL12.glTexImage3D(var0, var1, var2, var3, var4, var5, var6, var7, var8, __buf_bb);
-
-      } finally { org.lwjgl.system.MemoryUtil.memFree(__buf_bb); }
+      GL12.glTexImage3D(var0, var1, var2, var3, var4, var5, var6, var7, var8, slice(var9, var10));
     }
   }
 
   public static final void glTexSubImage2Df(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, float[] var8, int var9) {
     if (var8 == null) return;
-    if (var9 == 0) GL11.glTexSubImage2D(var0, var1, var2, var3, var4, var5, var6, var7, var8);
-    else GL11.glTexSubImage2D(var0, var1, var2, var3, var4, var5, var6, var7, java.util.Arrays.copyOfRange(var8, var9, var8.length));
+    GL11.glTexSubImage2D(var0, var1, var2, var3, var4, var5, var6, var7, slice(var8, var9));
   }
   public static final void glTexSubImage2Di(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, int[] var8, int var9) {
     if (var8 == null) return;
-    if (var9 == 0) GL11.glTexSubImage2D(var0, var1, var2, var3, var4, var5, var6, var7, var8);
-    else GL11.glTexSubImage2D(var0, var1, var2, var3, var4, var5, var6, var7, java.util.Arrays.copyOfRange(var8, var9, var8.length));
+    GL11.glTexSubImage2D(var0, var1, var2, var3, var4, var5, var6, var7, slice(var8, var9));
   }
   public static final void glTexSubImage2Dub(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, byte[] var8, int var9) {
     if (var8 == null) return;
-    int __len_bb = var8.length - var9;
-
-    java.nio.ByteBuffer __buf_bb = org.lwjgl.system.MemoryUtil.memAlloc(__len_bb);
-
-    try { __buf_bb.put(var8, var9, __len_bb); __buf_bb.flip();
-
-      GL11.glTexSubImage2D(var0, var1, var2, var3, var4, var5, var6, var7, __buf_bb);
-
-    } finally { org.lwjgl.system.MemoryUtil.memFree(__buf_bb); }
+    GL11.glTexSubImage2D(var0, var1, var2, var3, var4, var5, var6, var7, slice(var8, var9));
   }
 
   public static final void glCopyTexImage2D(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7) {
@@ -591,119 +554,75 @@ public class OpenGL {
   public static final void glGetTexImageub(int var0, int var1, int var2, int var3, byte[] var4, int var5) {
     int len = var4.length - var5;
     if (len <= 0) return;
-    ByteBuffer buf = MemoryUtil.memAlloc(len);
-    try {
-      GL11.glGetTexImage(var0, var1, var2, var3, buf);
-      buf.get(var4, var5, len);
-    } finally {
-      MemoryUtil.memFree(buf);
-    }
+    ByteBuffer buf = BufferUtils.createByteBuffer(len);
+    GL11.glGetTexImage(var0, var1, var2, var3, buf);
+    buf.get(var4, var5, len);
   }
   public static final void glGetTexImagei(int var0, int var1, int var2, int var3, int[] var4, int var5) {
-    if (var5 == 0) {
-      GL11.glGetTexImage(var0, var1, var2, var3, var4);
-      return;
-    }
-    int[] tmp = new int[var4.length - var5];
-    GL11.glGetTexImage(var0, var1, var2, var3, tmp);
-    System.arraycopy(tmp, 0, var4, var5, tmp.length);
+    int len = var4.length - var5;
+    IntBuffer buf = BufferUtils.createIntBuffer(len);
+    GL11.glGetTexImage(var0, var1, var2, var3, buf);
+    buf.get(var4, var5, len);
   }
 
   public static final void glReadPixelsi(int var0, int var1, int var2, int var3, int var4, int var5, int[] var6, int var7) {
-    if (var7 == 0) {
-      GL11.glReadPixels(var0, var1, var2, var3, var4, var5, var6);
-      return;
-    }
-    int[] tmp = new int[var6.length - var7];
-    GL11.glReadPixels(var0, var1, var2, var3, var4, var5, tmp);
-    System.arraycopy(tmp, 0, var6, var7, tmp.length);
+    int len = var6.length - var7;
+    IntBuffer buf = BufferUtils.createIntBuffer(len);
+    GL11.glReadPixels(var0, var1, var2, var3, var4, var5, buf);
+    buf.get(var6, var7, len);
   }
   public static final void glReadPixelsub(int var0, int var1, int var2, int var3, int var4, int var5, byte[] var6, int var7) {
     int len = var6.length - var7;
     if (len <= 0) return;
-    ByteBuffer buf = MemoryUtil.memAlloc(len);
-    try {
-      GL11.glReadPixels(var0, var1, var2, var3, var4, var5, buf);
-      buf.get(var6, var7, len);
-    } finally {
-      MemoryUtil.memFree(buf);
-    }
+    ByteBuffer buf = BufferUtils.createByteBuffer(len);
+    GL11.glReadPixels(var0, var1, var2, var3, var4, var5, buf);
+    buf.get(var6, var7, len);
   }
   public static final void glDrawPixelsi(int var0, int var1, int var2, int var3, int[] var4, int var5) {
-    if (var5 == 0) {
-      GL11.glDrawPixels(var0, var1, var2, var3, var4);
-    } else {
-      if (var5 == 0) GL11.glDrawPixels(var0, var1, var2, var3, var4);
-      else GL11.glDrawPixels(var0, var1, var2, var3, java.util.Arrays.copyOfRange(var4, var5, var4.length));
-    }
+    GL11.glDrawPixels(var0, var1, var2, var3, slice(var4, var5));
   }
   public static final void glDrawPixelsub(int var0, int var1, int var2, int var3, byte[] var4, int var5) {
-    int __len_bb = var4.length - var5;
-
-    java.nio.ByteBuffer __buf_bb = org.lwjgl.system.MemoryUtil.memAlloc(__len_bb);
-
-    try { __buf_bb.put(var4, var5, __len_bb); __buf_bb.flip();
-
-      GL11.glDrawPixels(var0, var1, var2, var3, __buf_bb);
-
-    } finally { org.lwjgl.system.MemoryUtil.memFree(__buf_bb); }
+    GL11.glDrawPixels(var0, var1, var2, var3, slice(var4, var5));
   }
 
-  // --- Multitexture (GL13 core, name keeps non-suffixed because client uses core names) ---
+  // --- Multitexture (GL13 has only f/d variants; LWJGL 2 puts the i variants on ARBMultitexture) ---
 
   public static final void glActiveTexture(int var0) { GL13.glActiveTexture(var0); }
   public static final void glClientActiveTexture(int var0) { GL13.glClientActiveTexture(var0); }
   public static final void glMultiTexCoord2f(int var0, float var1, float var2) { GL13.glMultiTexCoord2f(var0, var1, var2); }
-  public static final void glMultiTexCoord2i(int var0, int var1, int var2) { GL13.glMultiTexCoord2i(var0, var1, var2); }
-  public static final void glMultiTexCoord3i(int var0, int var1, int var2, int var3) { GL13.glMultiTexCoord3i(var0, var1, var2, var3); }
+  // Integer multitex coords: GL13 lacks i overloads, so dispatch through f.
+  public static final void glMultiTexCoord2i(int var0, int var1, int var2) { GL13.glMultiTexCoord2f(var0, (float) var1, (float) var2); }
+  public static final void glMultiTexCoord3i(int var0, int var1, int var2, int var3) { GL13.glMultiTexCoord3f(var0, (float) var1, (float) var2, (float) var3); }
 
   // --- ARB Vertex Buffer Object (array-and-offset variants alongside the long-pointer ones above) ---
 
-  public static final void glBindBufferARB(int var0, int var1) { ARBVertexBufferObject.glBindBufferARB(var0, var1); }
+  public static final void glBindBufferARB(int var0, int var1) { ARBBufferObject.glBindBufferARB(var0, var1); }
   public static final void glGenBuffersARB(int var0, int[] var1, int var2) {
     if (var0 <= 0) return;
-    try (MemoryStack stack = MemoryStack.stackPush()) {
-      IntBuffer buf = stack.mallocInt(var0);
-      ARBVertexBufferObject.glGenBuffersARB(buf);
-      for (int i = 0; i < var0; i++) var1[var2 + i] = buf.get(i);
-    }
+    IntBuffer buf = BufferUtils.createIntBuffer(var0);
+    ARBBufferObject.glGenBuffersARB(buf);
+    for (int i = 0; i < var0; i++) var1[var2 + i] = buf.get(i);
   }
   public static final void glDeleteBuffersARB(int var0, int[] var1, int var2) {
     if (var0 <= 0) return;
-    try (MemoryStack stack = MemoryStack.stackPush()) {
-      IntBuffer buf = stack.mallocInt(var0);
-      for (int i = 0; i < var0; i++) buf.put(i, var1[var2 + i]);
-      ARBVertexBufferObject.glDeleteBuffersARB(buf);
-    }
+    ARBBufferObject.glDeleteBuffersARB(slice(var1, var2, var0));
   }
   public static final void glBufferDataARBub(int var0, int var1, byte[] var2, int var3, int var4) {
-    if (var2 == null) { ARBVertexBufferObject.nglBufferDataARB(var0, var1, 0L, var4); return; }
-    ByteBuffer buf = MemoryUtil.memAlloc(var1);
-    try {
-      buf.put(var2, var3, var1);
-      buf.flip();
-      ARBVertexBufferObject.glBufferDataARB(var0, buf, var4);
-    } finally {
-      MemoryUtil.memFree(buf);
+    if (var2 == null) {
+      ARBBufferObject.glBufferDataARB(var0, var1, var4);
+      return;
     }
+    ARBBufferObject.glBufferDataARB(var0, slice(var2, var3, var1), var4);
   }
-  // Signature: glBufferSubDataARBub(target, offset, size, byte[] data, int dataOffset).
-  // Upload exactly `size` bytes (var2), NOT the rest of the array — the original native
-  // shim respects the explicit size argument and the obfuscated client passes byte[]
-  // arrays larger than the upload size for many call sites.
+  // glBufferSubDataARBub(target, offset, size, byte[] data, int dataOffset).
+  // Upload exactly `size` bytes (var2), NOT the rest of the array — the original
+  // shim respects the explicit size argument.
   public static final void glBufferSubDataARBub(int var0, int var1, int var2, byte[] var3, int var4) {
     if (var3 == null || var2 <= 0) return;
-    ByteBuffer buf = MemoryUtil.memAlloc(var2);
-    try {
-      buf.put(var3, var4, var2);
-      buf.flip();
-      ARBVertexBufferObject.glBufferSubDataARB(var0, var1, buf);
-    } finally {
-      MemoryUtil.memFree(buf);
-    }
+    ARBBufferObject.glBufferSubDataARB(var0, var1, slice(var3, var4, var2));
   }
 
-  // --- ARB shader objects: native API uses long for handles; LWJGL uses int — narrow at the boundary ---
+  // --- ARB shader objects: native API uses long for handles; LWJGL 2 uses int — narrow at the boundary ---
 
   public static final long glCreateProgramObjectARB() { return ARBShaderObjects.glCreateProgramObjectARB(); }
   public static final long glCreateShaderObjectARB(int var0) { return ARBShaderObjects.glCreateShaderObjectARB(var0); }
@@ -718,13 +637,8 @@ public class OpenGL {
     ARBShaderObjects.glShaderSourceARB((int) var0, var2);
   }
   public static final void glShaderSourceRawARB(long var0, byte[] var2) {
-    ByteBuffer bb = ByteBuffer.allocateDirect(var2.length);
-    bb.put(var2);
-    bb.flip();
-    long addr = MemoryUtil.memAddress(bb);
-    long lenAddr = MemoryUtil.memAddress(stackInt(var2.length));
-    long ptrAddr = MemoryUtil.memAddress(stackLong(addr));
-    ARBShaderObjects.nglShaderSourceARB((int) var0, 1, ptrAddr, lenAddr);
+    // LWJGL 2 accepts a ByteBuffer — wrap directly.
+    ARBShaderObjects.glShaderSourceARB((int) var0, slice(var2, 0));
   }
 
   public static final int glGetUniformLocationARB(long var0, String var2) {
@@ -737,89 +651,64 @@ public class OpenGL {
   public static final void glUniform3fARB(int var0, float var1, float var2, float var3) { ARBShaderObjects.glUniform3fARB(var0, var1, var2, var3); }
   public static final void glUniform4fARB(int var0, float var1, float var2, float var3, float var4) { ARBShaderObjects.glUniform4fARB(var0, var1, var2, var3, var4); }
 
+  // LWJGL 2's matrix uniforms are named glUniformMatrixNARB (no "fv" suffix).
   public static final void glUniformMatrix2fvARB(int var0, int var1, boolean var2, float[] var3, int var4) {
-    if (var4 == 0) ARBShaderObjects.glUniformMatrix2fvARB(var0, var2, var3);
-    else ARBShaderObjects.glUniformMatrix2fvARB(var0, var2, java.util.Arrays.copyOfRange(var3, var4, var3.length));
+    ARBShaderObjects.glUniformMatrix2ARB(var0, var2, slice(var3, var4));
   }
   public static final void glUniformMatrix3fvARB(int var0, int var1, boolean var2, float[] var3, int var4) {
-    if (var4 == 0) ARBShaderObjects.glUniformMatrix3fvARB(var0, var2, var3);
-    else ARBShaderObjects.glUniformMatrix3fvARB(var0, var2, java.util.Arrays.copyOfRange(var3, var4, var3.length));
+    ARBShaderObjects.glUniformMatrix3ARB(var0, var2, slice(var3, var4));
   }
   public static final void glUniformMatrix4fvARB(int var0, int var1, boolean var2, float[] var3, int var4) {
-    if (var4 == 0) ARBShaderObjects.glUniformMatrix4fvARB(var0, var2, var3);
-    else ARBShaderObjects.glUniformMatrix4fvARB(var0, var2, java.util.Arrays.copyOfRange(var3, var4, var3.length));
+    ARBShaderObjects.glUniformMatrix4ARB(var0, var2, slice(var3, var4));
   }
 
   public static final void glGetObjectParameterivARB(long var0, int var2, int[] var3, int var4) {
-    if (var4 == 0) {
-      ARBShaderObjects.glGetObjectParameterivARB((int) var0, var2, var3);
-      return;
-    }
-    int[] tmp = new int[var3.length - var4];
-    ARBShaderObjects.glGetObjectParameterivARB((int) var0, var2, tmp);
-    System.arraycopy(tmp, 0, var3, var4, tmp.length);
+    int len = var3.length - var4;
+    IntBuffer buf = BufferUtils.createIntBuffer(len);
+    ARBShaderObjects.glGetObjectParameterARB((int) var0, var2, buf);
+    buf.get(var3, var4, len);
   }
   public static final void glGetInfoLogARB(long var0, int var2, int[] var3, int var4, byte[] var5, int var6) {
     int logLen = var5.length - var6;
-    try (MemoryStack stack = MemoryStack.stackPush()) {
-      IntBuffer lengthBuf = stack.callocInt(var3.length - var4);
-      ByteBuffer logBuf = MemoryUtil.memAlloc(logLen);
-      try {
-        ARBShaderObjects.glGetInfoLogARB((int) var0, lengthBuf, logBuf);
-        for (int i = 0; i < lengthBuf.capacity(); i++) var3[var4 + i] = lengthBuf.get(i);
-        logBuf.get(var5, var6, logLen);
-      } finally {
-        MemoryUtil.memFree(logBuf);
-      }
-    }
+    int lenLen = var3.length - var4;
+    IntBuffer lengthBuf = BufferUtils.createIntBuffer(lenLen);
+    ByteBuffer logBuf = BufferUtils.createByteBuffer(logLen);
+    ARBShaderObjects.glGetInfoLogARB((int) var0, lengthBuf, logBuf);
+    for (int i = 0; i < lenLen; i++) var3[var4 + i] = lengthBuf.get(i);
+    logBuf.get(var5, var6, logLen);
   }
 
-  // --- ARB vertex program / assembly programs ---
+  // --- ARB vertex program / assembly programs (methods live on ARBProgram superclass) ---
 
-  public static final int glGenProgramARB() { return ARBVertexProgram.glGenProgramsARB(); }
+  public static final int glGenProgramARB() { return ARBProgram.glGenProgramsARB(); }
   public static final void glDeleteProgramARB(int var0) {
-    ARBVertexProgram.glDeleteProgramsARB(new int[]{var0});
+    ARBProgram.glDeleteProgramsARB(var0);
   }
-  public static final void glBindProgramARB(int var0, int var1) { ARBVertexProgram.glBindProgramARB(var0, var1); }
+  public static final void glBindProgramARB(int var0, int var1) { ARBProgram.glBindProgramARB(var0, var1); }
   public static final void glProgramStringARB(int var0, int var1, String var2) {
-    byte[] bytes = var2.getBytes();
-    ByteBuffer bb = ByteBuffer.allocateDirect(bytes.length);
-    bb.put(bytes);
-    bb.flip();
-    ARBVertexProgram.glProgramStringARB(var0, var1, bb);
+    ARBProgram.glProgramStringARB(var0, var1, var2);
   }
   public static final void glProgramRawARB(int var0, int var1, byte[] var2) {
-    ByteBuffer bb = ByteBuffer.allocateDirect(var2.length);
-    bb.put(var2);
-    bb.flip();
-    ARBVertexProgram.glProgramStringARB(var0, var1, bb);
+    ARBProgram.glProgramStringARB(var0, var1, slice(var2, 0));
   }
   public static final void glProgramLocalParameter4fARB(int var0, int var1, float var2, float var3, float var4, float var5) {
-    ARBVertexProgram.glProgramLocalParameter4fARB(var0, var1, var2, var3, var4, var5);
+    ARBProgram.glProgramLocalParameter4fARB(var0, var1, var2, var3, var4, var5);
   }
   public static final void glProgramLocalParameter4fvARB(int var0, int var1, float[] var2, int var3) {
-    if (var3 == 0) ARBVertexProgram.glProgramLocalParameter4fvARB(var0, var1, var2);
-    else ARBVertexProgram.glProgramLocalParameter4fvARB(var0, var1, java.util.Arrays.copyOfRange(var2, var3, var2.length));
+    ARBProgram.glProgramLocalParameter4ARB(var0, var1, slice(var2, var3));
   }
   public static final void glGetProgramivARB(int var0, int var1, int[] var2, int var3) {
-    if (var3 == 0) {
-      ARBVertexProgram.glGetProgramivARB(var0, var1, var2);
-      return;
-    }
-    int[] tmp = new int[var2.length - var3];
-    ARBVertexProgram.glGetProgramivARB(var0, var1, tmp);
-    System.arraycopy(tmp, 0, var2, var3, tmp.length);
+    int len = var2.length - var3;
+    IntBuffer buf = BufferUtils.createIntBuffer(len);
+    ARBProgram.glGetProgramARB(var0, var1, buf);
+    buf.get(var2, var3, len);
   }
 
   // --- ARB draw buffers (multiple render targets) ---
 
   public static final void glDrawBuffersARB(int var0, int[] var1, int var2) {
-    if (var2 == 0 && var1.length == var0) {
-      ARBDrawBuffers.glDrawBuffersARB(var1);
-    } else {
-      if (var2 == 0) ARBDrawBuffers.glDrawBuffersARB(var1);
-      else ARBDrawBuffers.glDrawBuffersARB(java.util.Arrays.copyOfRange(var1, var2, var1.length));
-    }
+    if (var0 <= 0) return;
+    ARBDrawBuffers.glDrawBuffersARB(slice(var1, var2, var0));
   }
 
   // --- EXT framebuffer object / multisample / blit ---
@@ -828,35 +717,23 @@ public class OpenGL {
   public static final void glBindRenderbufferEXT(int var0, int var1) { EXTFramebufferObject.glBindRenderbufferEXT(var0, var1); }
   public static final void glGenFramebuffersEXT(int var0, int[] var1, int var2) {
     if (var0 <= 0) return;
-    try (MemoryStack stack = MemoryStack.stackPush()) {
-      IntBuffer buf = stack.mallocInt(var0);
-      EXTFramebufferObject.glGenFramebuffersEXT(buf);
-      for (int i = 0; i < var0; i++) var1[var2 + i] = buf.get(i);
-    }
+    IntBuffer buf = BufferUtils.createIntBuffer(var0);
+    EXTFramebufferObject.glGenFramebuffersEXT(buf);
+    for (int i = 0; i < var0; i++) var1[var2 + i] = buf.get(i);
   }
   public static final void glDeleteFramebuffersEXT(int var0, int[] var1, int var2) {
     if (var0 <= 0) return;
-    try (MemoryStack stack = MemoryStack.stackPush()) {
-      IntBuffer buf = stack.mallocInt(var0);
-      for (int i = 0; i < var0; i++) buf.put(i, var1[var2 + i]);
-      EXTFramebufferObject.glDeleteFramebuffersEXT(buf);
-    }
+    EXTFramebufferObject.glDeleteFramebuffersEXT(slice(var1, var2, var0));
   }
   public static final void glGenRenderbuffersEXT(int var0, int[] var1, int var2) {
     if (var0 <= 0) return;
-    try (MemoryStack stack = MemoryStack.stackPush()) {
-      IntBuffer buf = stack.mallocInt(var0);
-      EXTFramebufferObject.glGenRenderbuffersEXT(buf);
-      for (int i = 0; i < var0; i++) var1[var2 + i] = buf.get(i);
-    }
+    IntBuffer buf = BufferUtils.createIntBuffer(var0);
+    EXTFramebufferObject.glGenRenderbuffersEXT(buf);
+    for (int i = 0; i < var0; i++) var1[var2 + i] = buf.get(i);
   }
   public static final void glDeleteRenderbuffersEXT(int var0, int[] var1, int var2) {
     if (var0 <= 0) return;
-    try (MemoryStack stack = MemoryStack.stackPush()) {
-      IntBuffer buf = stack.mallocInt(var0);
-      for (int i = 0; i < var0; i++) buf.put(i, var1[var2 + i]);
-      EXTFramebufferObject.glDeleteRenderbuffersEXT(buf);
-    }
+    EXTFramebufferObject.glDeleteRenderbuffersEXT(slice(var1, var2, var0));
   }
   public static final void glRenderbufferStorageEXT(int var0, int var1, int var2, int var3) {
     EXTFramebufferObject.glRenderbufferStorageEXT(var0, var1, var2, var3);
@@ -879,19 +756,5 @@ public class OpenGL {
   public static final void glGenerateMipmapEXT(int var0) { EXTFramebufferObject.glGenerateMipmapEXT(var0); }
   public static final void glBlitFramebufferEXT(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, int var8, int var9) {
     EXTFramebufferBlit.glBlitFramebufferEXT(var0, var1, var2, var3, var4, var5, var6, var7, var8, var9);
-  }
-
-  // Helpers to materialise a single int / long onto a direct buffer for native pointer params.
-  // Used only for glShaderSourceRawARB; kept private to avoid leaking utility into the public API.
-  private static IntBuffer stackInt(int value) {
-    IntBuffer buf = ByteBuffer.allocateDirect(4).order(java.nio.ByteOrder.nativeOrder()).asIntBuffer();
-    buf.put(0, value);
-    return buf;
-  }
-
-  private static java.nio.LongBuffer stackLong(long value) {
-    java.nio.LongBuffer buf = ByteBuffer.allocateDirect(8).order(java.nio.ByteOrder.nativeOrder()).asLongBuffer();
-    buf.put(0, value);
-    return buf;
   }
 }

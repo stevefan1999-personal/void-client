@@ -1,6 +1,7 @@
 package jagex3.graphics2.hw;
 
-import org.lwjgl.system.MemoryUtil;
+import java.nio.ByteBuffer;
+import jaclib.memory.heap.NativeHeap;
 
 // Pure-Java replacement for libhw3d.so. Original was a thin C++ shim around plain
 // scalar math — no SSE intrinsics, despite its "SIMD-style" appearance. This
@@ -70,52 +71,67 @@ public class NativeInterface {
         this.textureMetrics[slot + 1] = metricB;
     }
 
+    // CheerpJ / LWJGL 2 port: dstAddress is now a synthetic NativeHeap handle (no
+    // longer a real off-heap pointer). Resolve once per call and write through the
+    // ByteBuffer's positional API. NativeHeap.allocateBuffer set native byte order
+    // on every direct buffer so the put*() calls match the GPU's expected layout.
+
     public final void copyTexCoords(float[] u, float[] v, int dstOffsetBytes, int strideBytes, int count, long dstAddress) {
-        long addr = dstAddress + dstOffsetBytes;
+        ByteBuffer dst = NativeHeap.lookupBuffer(dstAddress);
+        if (dst == null) return;
+        int off = dstOffsetBytes;
         for (int i = 0; i < count; i++) {
-            MemoryUtil.memPutFloat(addr, u[i]);
-            MemoryUtil.memPutFloat(addr + 4, v[i]);
-            addr += strideBytes;
+            dst.putFloat(off, u[i]);
+            dst.putFloat(off + 4, v[i]);
+            off += strideBytes;
         }
     }
 
     public final void copyPositions(int[] x, int[] y, int[] z, short[] index, int dstOffsetBytes, int strideBytes, int count, long dstAddress) {
-        long addr = dstAddress + dstOffsetBytes;
+        ByteBuffer dst = NativeHeap.lookupBuffer(dstAddress);
+        if (dst == null) return;
+        int off = dstOffsetBytes;
         for (int i = 0; i < count; i++) {
             int idx = index[i] & 0xFFFF;
-            MemoryUtil.memPutFloat(addr, (float) x[idx]);
-            MemoryUtil.memPutFloat(addr + 4, (float) y[idx]);
-            MemoryUtil.memPutFloat(addr + 8, (float) z[idx]);
-            addr += strideBytes;
+            dst.putFloat(off, (float) x[idx]);
+            dst.putFloat(off + 4, (float) y[idx]);
+            dst.putFloat(off + 8, (float) z[idx]);
+            off += strideBytes;
         }
     }
 
     public final void copyNormals(short[] nx, short[] ny, short[] nz, byte[] divider, float scaleA, float scaleB, int dstOffsetBytes, int strideBytes, int count, long dstAddress) {
-        long addr = dstAddress + dstOffsetBytes;
+        ByteBuffer dst = NativeHeap.lookupBuffer(dstAddress);
+        if (dst == null) return;
+        int off = dstOffsetBytes;
         for (int i = 0; i < count; i++) {
             byte d = divider[i];
             float scale = (d == 0) ? scaleB : scaleA / (float) (d & 0xFF);
-            MemoryUtil.memPutFloat(addr, nx[i] * scale);
-            MemoryUtil.memPutFloat(addr + 4, ny[i] * scale);
-            MemoryUtil.memPutFloat(addr + 8, nz[i] * scale);
-            addr += strideBytes;
+            dst.putFloat(off, nx[i] * scale);
+            dst.putFloat(off + 4, ny[i] * scale);
+            dst.putFloat(off + 8, nz[i] * scale);
+            off += strideBytes;
         }
     }
 
     public final void copyColours(short[] hue, byte[] alpha, short[] saturation, int lightLevel, short[] index, int dstOffsetBytes, int strideBytes, int count, long dstAddress) {
-        long addr = dstAddress + dstOffsetBytes;
+        ByteBuffer dst = NativeHeap.lookupBuffer(dstAddress);
+        if (dst == null) return;
+        int off = dstOffsetBytes;
         for (int i = 0; i < count; i++) {
             int idx = index[i] & 0xFFFF;
             int textureId = saturation == null ? 0xFFFF : saturation[idx] & 0xFFFF;
             int rgb = hsvBlend(hue[idx] & 0xFFFF, lightLevel, textureId);
             int a = (0xFF - (alpha[idx] & 0xFF)) << 24;
-            MemoryUtil.memPutInt(addr, rgb | a);
-            addr += strideBytes;
+            dst.putInt(off, rgb | a);
+            off += strideBytes;
         }
     }
 
     public final void copyLighting(short[] hue, byte[] alpha, short[] saturation, short[] nx, short[] ny, short[] nz, byte[] divider, int lightLevel, int normalScale, short[] index, int dstOffsetBytes, int strideBytes, int count, long dstAddress) {
-        long addr = dstAddress + dstOffsetBytes;
+        ByteBuffer dst = NativeHeap.lookupBuffer(dstAddress);
+        if (dst == null) return;
+        int off = dstOffsetBytes;
         float sunPositive = this.sunExtra1 * K_768;
         float sunNegative = K_768 * this.sunExtra2;
         for (int i = 0; i < count; i++) {
@@ -135,8 +151,8 @@ public class NativeInterface {
             int b = clampUnsigned((int) ((baseRgb & 0xFF) * this.sunB * factor));
             int a = (0xFF - (alpha[idx] & 0xFF)) << 24;
 
-            MemoryUtil.memPutInt(addr, b | (g << 8) | (r << 16) | a);
-            addr += strideBytes;
+            dst.putInt(off, b | (g << 8) | (r << 16) | a);
+            off += strideBytes;
         }
     }
 

@@ -34,16 +34,23 @@ Source {
         return;
     }
 
-    // Direct memory access via LWJGL MemoryUtil. The `address` is a raw pointer into
-    // off-heap memory allocated by the same NativeHeap arena.
+    // CheerpJ / LWJGL 2 port: address is a synthetic NativeHeap handle. Resolve to
+    // the backing direct ByteBuffer via NativeHeap.lookupBuffer (no raw pointer
+    // arithmetic — that path is unavailable in LWJGL 2 and unsafe under CheerpJ).
     private final void get(long address, byte[] dst, int dstOffset, int srcOffset, int len) {
-        java.nio.ByteBuffer view = org.lwjgl.system.MemoryUtil.memByteBuffer(address + srcOffset, len);
-        view.get(dst, dstOffset, len);
+        java.nio.ByteBuffer buf = jaclib.memory.heap.NativeHeap.lookupBuffer(address);
+        if (buf == null) return;
+        java.nio.ByteBuffer dup = buf.duplicate();
+        dup.position(srcOffset);
+        dup.get(dst, dstOffset, len);
     }
 
     private final void put(long address, byte[] src, int srcOffset, int dstOffset, int len) {
-        java.nio.ByteBuffer view = org.lwjgl.system.MemoryUtil.memByteBuffer(address + dstOffset, len);
-        view.put(src, srcOffset, len);
+        java.nio.ByteBuffer buf = jaclib.memory.heap.NativeHeap.lookupBuffer(address);
+        if (buf == null) return;
+        java.nio.ByteBuffer dup = buf.duplicate();
+        dup.position(dstOffset);
+        dup.put(src, srcOffset, len);
     }
 }
 

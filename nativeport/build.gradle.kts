@@ -9,36 +9,21 @@ repositories {
     mavenCentral()
 }
 
-val lwjglVersion = "3.3.5"
-
-// Bundle native blobs for every platform we want to ship. LWJGL picks the right
-// one at runtime via the META-INF/<os>/<arch>/ dispatch table.
-val lwjglNativesAll = listOf(
-    "natives-linux",
-    "natives-linux-arm64",
-    "natives-windows",
-    "natives-windows-arm64",
-    "natives-macos",
-    "natives-macos-arm64",
-)
+// LWJGL 2.9.3 (legacy) — chosen for CheerpJ compatibility. CheerpJ's WebGL backend
+// emulates the LWJGL 2 JNI surface; LWJGL 3's nXxx long-pointer + MemoryStack design
+// does not translate to a WASM/WebGL host. The lwjgl-platform artifact carries the
+// per-OS .so/.dll/.dylib natives; one classifier per platform we ship, all bundled
+// into the shadowJar so the fat jar runs on any host.
+val lwjglVersion = "2.9.3"
+val lwjglNativesAll = listOf("natives-linux", "natives-windows", "natives-osx")
 
 dependencies {
-    api(platform("org.lwjgl:lwjgl-bom:$lwjglVersion"))
-    api("org.lwjgl:lwjgl")
-    api("org.lwjgl:lwjgl-opengl")
-    // lwjgl-jawt provides org.lwjgl.system.jawt.JAWT used by lwjgl3-awt's PlatformGLCanvas
-    // implementations. It's a JNI header binding (no per-platform native blob — it links
-    // against the JRE's libjawt at runtime).
-    api("org.lwjgl:lwjgl-jawt")
+    api("org.lwjgl.lwjgl:lwjgl:$lwjglVersion")
+    api("org.lwjgl.lwjgl:lwjgl_util:$lwjglVersion")
     lwjglNativesAll.forEach { classifier ->
-        runtimeOnly("org.lwjgl:lwjgl::$classifier")
-        runtimeOnly("org.lwjgl:lwjgl-opengl::$classifier")
+        runtimeOnly("org.lwjgl.lwjgl:lwjgl-platform:$lwjglVersion:$classifier")
     }
 
-    api("org.lwjglx:lwjgl3-awt:0.2.3") {
-        // lwjgl3-awt's POM declares an unresolved ${lwjgl.natives} classifier; supply our own.
-        exclude(group = "org.lwjgl")
-    }
     api("org.jcraft:jorbis:0.0.17")
 }
 
