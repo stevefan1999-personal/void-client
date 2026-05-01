@@ -53,6 +53,16 @@ public class OpenGL {
   // java.library.path. Extract the per-platform natives we ship at jar root
   // and point org.lwjgl.librarypath at the temp dir BEFORE LWJGL is touched.
   private static void extractNatives() {
+    // Skip under CheerpJ: the runtime bootstrapped java.library.path already
+    // (cheerpjInit({ javaProperties: ['java.library.path=/app/lwjgl/libraries/'] }))
+    // and a Linux liblwjgl.so is sitting there ready for ELF→WASM
+    // recompilation. Our temp-dir extraction would override the path with a
+    // dir CheerpJ can't resolve, breaking System.loadLibrary("lwjgl").
+    if (System.getProperty("cheerpj.version") != null
+        || System.getProperty("cheerpj.runtime") != null
+        || new java.io.File("/app/lwjgl/libraries").isDirectory()) {
+      return;
+    }
     try {
       java.io.File tmp = new java.io.File(System.getProperty("java.io.tmpdir"),
           "void-client-lwjgl-" + System.getProperty("user.name", "anon"));
