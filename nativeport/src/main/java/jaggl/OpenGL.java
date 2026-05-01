@@ -382,7 +382,13 @@ public class OpenGL {
 
   public final void swapBuffers() {
     if (!this.displayCreated) return;
-    try { Display.swapBuffers(); } catch (LWJGLException ignored) {}
+    // LWJGL 2's Display.update() = processMessages() + swapBuffers() + pollDevices().
+    // We need processMessages() on every frame: without it the OS marks the window
+    // 'Not Responding' (Windows queues WM_PAINT/WM_SETFOCUS etc. that nothing
+    // reads) AND Mouse.next() / Keyboard.next() return false because their event
+    // queues are populated from inside processMessages.  Display.update is the
+    // canonical LWJGL 2 frame-end call; per-frame swap happens implicitly.
+    Display.update();
   }
 
   public final void surfaceResized(long var1) {
