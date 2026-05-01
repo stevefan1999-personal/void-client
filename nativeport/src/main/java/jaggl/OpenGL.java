@@ -36,6 +36,7 @@ import org.lwjgl.opengl.ARBProgram;
 import org.lwjgl.opengl.ARBShaderObjects;
 import org.lwjgl.opengl.ARBVertexBufferObject;
 import org.lwjgl.opengl.AWTGLCanvas;
+import org.lwjgl.opengl.Display;
 import org.lwjgl.opengl.EXTFramebufferBlit;
 import org.lwjgl.opengl.EXTFramebufferMultisample;
 import org.lwjgl.opengl.EXTFramebufferObject;
@@ -150,6 +151,14 @@ public class OpenGL {
    * auto-paints would otherwise race the game thread for the GL context.
    */
   public static Canvas createSurfaceCanvas(Component component) {
+    // CheerpJ-mode: hand back a plain java.awt.Canvas. AWTGLCanvas would
+    // hit "Could not find VisualInfo from peer info" because LWJGL 2's
+    // LinuxContextImplementation.create reads X11 VisualInfo from JAWT's
+    // peer struct and CheerpJ's fake X11 doesn't populate that field.
+    // OpenGL.init() then calls Display.setParent(canvas) + Display.create()
+    // — same path Browsercraft's Minecraft uses, which routes through
+    // LinuxDisplay's own X11 connection (intercepted by gl4es) instead.
+    if (isCheerpJ()) return new Canvas();
     try {
       // paintGL is no-op: the obfuscated client renders from its own
       // game-loop thread via explicit makeCurrent/swapBuffers. The first
@@ -159,9 +168,17 @@ public class OpenGL {
       // forever. Subsequent EDT paints (after the game thread takes the
       // context) throw harmless IllegalStateException stack traces; we
       // accept that noise as the cost of LWJGL 2's threading model.
-      return new AWTGLCanvas(new PixelFormat(24, 8, 24, 0, 0)) {
+      return new AWTGLCanvas(new PixelFormat()) {
         private static final long serialVersionUID = 1L;
         @Override protected void paintGL() { /* game thread renders */ }
+        @Override protected void exceptionOccurred(LWJGLException e) {
+          // AWTGLCanvas swallows JAWT peer-creation failures by routing
+          // them through this hook. Default impl logs nothing — surfacing
+          // the stack trace is the only way to diagnose CheerpJ pixel
+          // format / JAWT bridge mismatches without source-patching LWJGL.
+          System.err.println("[jaggl] AWTGLCanvas exceptionOccurred: " + e);
+          e.printStackTrace();
+        }
       };
     } catch (LWJGLException e) {
       throw new RuntimeException("jaggl.OpenGL.createSurfaceCanvas failed", e);
@@ -174,6 +191,8 @@ public class OpenGL {
   private Hashtable c;
   long peer;
   private AWTGLCanvas glCanvas;
+  private boolean cheerpJMode;
+  private Canvas displayParent;
 
   private static final Map<Integer, ByteBuffer> mappedBuffers = new HashMap<Integer, ByteBuffer>();
 
@@ -209,7 +228,28 @@ public class OpenGL {
 
   public final long init(Canvas canvas, int v2, int v3, int bpp, int depth, int stencil, int v7) {
     if (canvas == null) throw new IllegalArgumentException("init: canvas is null");
-    if (this.glCanvas != null) throw new IllegalStateException("init: already created");
+    if (this.peer != 0L)  throw new IllegalStateException("init: already created");
+
+    if (isCheerpJ()) {
+      // CheerpJ path: Display.setParent(canvas) + Display.create(). Bypasses
+      // JAWT VisualInfo lookup that AWTGLCanvas relies on; CheerpJ's gl4es
+      // intercepts LinuxDisplay's glX calls directly. Same pattern Browsercraft
+      // uses for Minecraft.
+      this.cheerpJMode = true;
+      this.displayParent = canvas;
+      try {
+        ensureCanvasDisplayable(canvas);
+        Display.setParent(canvas);
+        Display.create(new PixelFormat(bpp >= 24 ? bpp : 0,
+            bpp >= 32 ? 8 : 0, depth > 0 ? depth : 0, stencil > 0 ? stencil : 0, 0));
+      } catch (LWJGLException e) {
+        throw new RuntimeException("init: Display.create under CheerpJ failed", e);
+      }
+      this.peer = 1L;
+      triggerResizableMode();
+      return this.peer;
+    }
+
     if (!(canvas instanceof AWTGLCanvas)) {
       throw new IllegalStateException(
           "init: expected AWTGLCanvas (provided by jaggl.OpenGL.createSurfaceCanvas), got "
@@ -235,6 +275,29 @@ public class OpenGL {
     // obfuscated class names at compile time.
     triggerResizableMode();
     return this.peer;
+  }
+
+  private static void ensureCanvasDisplayable(final Canvas canvas) {
+    Runnable r = new Runnable() {
+      public void run() {
+        if (canvas.isDisplayable()) return;
+        try { canvas.addNotify(); } catch (Throwable ignored) {}
+        if (canvas.isDisplayable()) return;
+        java.awt.Container parent = canvas.getParent();
+        if (parent != null) {
+          parent.remove(canvas);
+          parent.add(canvas);
+        }
+      }
+    };
+    try {
+      if (javax.swing.SwingUtilities.isEventDispatchThread()) r.run();
+      else javax.swing.SwingUtilities.invokeAndWait(r);
+    } catch (Throwable ignored) {}
+    long deadline = System.currentTimeMillis() + 1000;
+    while (!canvas.isDisplayable() && System.currentTimeMillis() < deadline) {
+      try { Thread.sleep(10); } catch (InterruptedException ie) { return; }
+    }
   }
 
   private static void ensureDisplayable(final AWTGLCanvas awt) {
@@ -301,6 +364,10 @@ public class OpenGL {
   // ----- Public lifecycle (signature-preserving forwarders) -----
 
   public final boolean setSurface(long var1) {
+    if (cheerpJMode) {
+      try { Display.makeCurrent(); return true; }
+      catch (Throwable t) { return false; }
+    }
     if (glCanvas == null) return false;
     // Catch Throwable, not just LWJGLException: AWTGLCanvas.makeCurrent
     // throws IllegalStateException("Canvas not yet displayable") when the
@@ -313,11 +380,21 @@ public class OpenGL {
   }
   private boolean attachPeer() { return setSurface(this.peer); }
   private void detachPeer() {
+    if (cheerpJMode) {
+      try { Display.releaseContext(); } catch (Throwable ignored) {}
+      return;
+    }
     if (glCanvas == null) return;
     try { glCanvas.releaseContext(); } catch (LWJGLException ignored) {}
   }
 
   public final void swapBuffers() {
+    if (cheerpJMode) {
+      // Display.update() = swapBuffers + processMessages. processMessages is
+      // safe under CheerpJ; X11 events are intercepted into AWT events.
+      try { Display.swapBuffers(); } catch (Throwable ignored) {}
+      return;
+    }
     if (glCanvas == null) return;
     try { glCanvas.swapBuffers(); } catch (LWJGLException ignored) {}
     // Do NOT release the context here. The obfuscated client makes GL calls
@@ -333,6 +410,11 @@ public class OpenGL {
   public final void surfaceResized(long var1) {}
 
   public final void release() {
+    if (cheerpJMode) {
+      try { Display.destroy(); } catch (Throwable ignored) {}
+      cheerpJMode = false;
+      displayParent = null;
+    }
     if (glCanvas != null) {
       try { glCanvas.destroy(); } catch (Throwable ignored) {}
       glCanvas = null;
@@ -347,7 +429,10 @@ public class OpenGL {
   public final void releasePbuffer(long var1)     { throw new UnsupportedOperationException("pbuffers not supported"); }
   public final long createPbuffer(int w, int h)   { throw new UnsupportedOperationException("pbuffers not supported (use FBOs)"); }
   public final boolean arePbuffersAvailable()     { return false; }
-  public final void setSwapInterval(int var1)     { if (glCanvas != null) glCanvas.setSwapInterval(var1); }
+  public final void setSwapInterval(int var1)     {
+    if (cheerpJMode) { try { Display.setSwapInterval(var1); } catch (Throwable ignored) {} return; }
+    if (glCanvas != null) glCanvas.setSwapInterval(var1);
+  }
 
   // ----- Buffer slicing helpers (LWJGL 2 has Buffer-only overloads, no T[]) -----
 
