@@ -673,8 +673,15 @@ public class OpenGL {
     }
   }
   public static final void glBufferDataARBub(int var0, int var1, byte[] var2, int var3, int var4) {
-    ByteBuffer bb = (ByteBuffer) ByteBuffer.wrap(var2).position(var3).limit(var3 + var1);
-    ARBVertexBufferObject.glBufferDataARB(var0, bb, var4);
+    if (var2 == null) { ARBVertexBufferObject.nglBufferDataARB(var0, var1, 0L, var4); return; }
+    ByteBuffer buf = MemoryUtil.memAlloc(var1);
+    try {
+      buf.put(var2, var3, var1);
+      buf.flip();
+      ARBVertexBufferObject.glBufferDataARB(var0, buf, var4);
+    } finally {
+      MemoryUtil.memFree(buf);
+    }
   }
   public static final void glBufferSubDataARBub(int var0, int var1, int var2, byte[] var3, int var4) {
     int __len_bb = var3.length - var4;
@@ -739,29 +746,29 @@ public class OpenGL {
     if (var4 == 0) {
       ARBShaderObjects.glGetObjectParameterivARB((int) var0, var2, var3);
     } else {
-      IntBuffer ib = (IntBuffer) IntBuffer.wrap(var3).position(var4);
-      ARBShaderObjects.glGetObjectParameterivARB((int) var0, var2, ib);
+      ARBShaderObjects.glGetObjectParameterivARB((int) var0, var2, java.util.Arrays.copyOfRange(var3, var4, var3.length));
     }
   }
   public static final void glGetInfoLogARB(long var0, int var2, int[] var3, int var4, byte[] var5, int var6) {
-    IntBuffer lengthBuf = (IntBuffer) IntBuffer.wrap(var3).position(var4);
-    int __len_logBuf = var5.length - var6;
-
-    java.nio.ByteBuffer __buf_logBuf = org.lwjgl.system.MemoryUtil.memAlloc(__len_logBuf);
-
-    try { __buf_logBuf.put(var5, var6, __len_logBuf); __buf_logBuf.flip();
-
-      ARBShaderObjects.glGetInfoLogARB((int) var0, lengthBuf, __buf_logBuf);
-
-    } finally { org.lwjgl.system.MemoryUtil.memFree(__buf_logBuf); }
+    int logLen = var5.length - var6;
+    try (MemoryStack stack = MemoryStack.stackPush()) {
+      IntBuffer lengthBuf = stack.callocInt(var3.length - var4);
+      ByteBuffer logBuf = MemoryUtil.memAlloc(logLen);
+      try {
+        ARBShaderObjects.glGetInfoLogARB((int) var0, lengthBuf, logBuf);
+        for (int i = 0; i < lengthBuf.capacity(); i++) var3[var4 + i] = lengthBuf.get(i);
+        logBuf.get(var5, var6, logLen);
+      } finally {
+        MemoryUtil.memFree(logBuf);
+      }
+    }
   }
 
   // --- ARB vertex program / assembly programs ---
 
   public static final int glGenProgramARB() { return ARBVertexProgram.glGenProgramsARB(); }
   public static final void glDeleteProgramARB(int var0) {
-    IntBuffer ib = IntBuffer.wrap(new int[]{var0});
-    ARBVertexProgram.glDeleteProgramsARB(ib);
+    ARBVertexProgram.glDeleteProgramsARB(new int[]{var0});
   }
   public static final void glBindProgramARB(int var0, int var1) { ARBVertexProgram.glBindProgramARB(var0, var1); }
   public static final void glProgramStringARB(int var0, int var1, String var2) {
@@ -785,13 +792,8 @@ public class OpenGL {
     else ARBVertexProgram.glProgramLocalParameter4fvARB(var0, var1, java.util.Arrays.copyOfRange(var2, var3, var2.length));
   }
   public static final void glGetProgramivARB(int var0, int var1, int[] var2, int var3) {
-    if (var3 == 0) {
-      IntBuffer ib = IntBuffer.wrap(var2);
-      ARBVertexProgram.glGetProgramivARB(var0, var1, ib);
-    } else {
-      if (var3 == 0) ARBVertexProgram.glGetProgramivARB(var0, var1, var2);
-      else ARBVertexProgram.glGetProgramivARB(var0, var1, java.util.Arrays.copyOfRange(var2, var3, var2.length));
-    }
+    if (var3 == 0) ARBVertexProgram.glGetProgramivARB(var0, var1, var2);
+    else ARBVertexProgram.glGetProgramivARB(var0, var1, java.util.Arrays.copyOfRange(var2, var3, var2.length));
   }
 
   // --- ARB draw buffers (multiple render targets) ---
