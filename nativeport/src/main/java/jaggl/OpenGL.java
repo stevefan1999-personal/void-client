@@ -44,6 +44,8 @@ import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.PixelFormat;
+import org.lwjgl.input.Keyboard;
+import org.lwjgl.input.Mouse;
 
 import jaclib.memory.heap.NativeHeap;
 
@@ -103,6 +105,14 @@ public class OpenGL {
   // unwind setParent on release.
   private Canvas surface;
   private boolean displayCreated;
+  // Background thread that polls LWJGL Mouse / Keyboard and re-fires events
+  // back to the AWT Canvas as java.awt.event.{Mouse,Key}Event so the obfuscated
+  // client's KeyListener / MouseListener / MouseMotionListener attachments on
+  // the original canvas keep firing. Display.setParent reparents the heavy-
+  // weight peer and silently steals AWT events from the parent — without this
+  // pump the input loop in Applet_Sub1 sees no input and the game freezes.
+  private Thread inputPump;
+  private volatile boolean inputPumpRunning;
 
   // Cache of buffers returned by glMapBufferARB so glUnmapBufferARB can locate
   // them. The native shim relied on the GL driver tracking the mapping per-target;
@@ -206,7 +216,147 @@ public class OpenGL {
     this.displayCreated = true;
     // Synthetic non-zero peer satisfies the obfuscated client's null checks.
     this.peer = 1L;
+    startInputPump(canvas);
     return this.peer;
+  }
+
+  // --- Input bridge: LWJGL Mouse/Keyboard polling -> AWT events on the canvas ---
+
+  private void startInputPump(final Canvas canvas) {
+    try {
+      Mouse.create();
+      Keyboard.create();
+    } catch (LWJGLException e) {
+      return; // input bridge unavailable; let the renderer continue without it
+    }
+    this.inputPumpRunning = true;
+    this.inputPump = new Thread(new Runnable() {
+      private int lastMouseX = -1, lastMouseY = -1;
+      private int buttonsDown;
+      public void run() {
+        while (inputPumpRunning) {
+          try {
+            // Mouse.poll() / Keyboard.poll() are non-blocking; sleep keeps the
+            // pump from spinning hot. The obfuscated client polls input from
+            // its game loop at ~50ms intervals, so 5ms here is plenty.
+            while (Mouse.next()) dispatchMouse(canvas);
+            while (Keyboard.next()) dispatchKey(canvas);
+            Thread.sleep(5);
+          } catch (InterruptedException ie) {
+            return;
+          } catch (Throwable t) {
+            // never let the pump die from a transient AWT exception
+          }
+        }
+      }
+      private void dispatchMouse(Canvas c) {
+        int x = Mouse.getEventX();
+        int y = c.getHeight() - Mouse.getEventY() - 1;  // LWJGL is GL-style (y up); AWT is window-style (y down)
+        int btn = Mouse.getEventButton();
+        boolean state = Mouse.getEventButtonState();
+        long when = System.currentTimeMillis();
+        int awtBtn = btn == 0 ? java.awt.event.MouseEvent.BUTTON1
+                   : btn == 1 ? java.awt.event.MouseEvent.BUTTON3
+                   : btn == 2 ? java.awt.event.MouseEvent.BUTTON2
+                   : 0;
+        int mods = 0;
+        if ((buttonsDown & 1) != 0) mods |= java.awt.event.InputEvent.BUTTON1_DOWN_MASK;
+        if ((buttonsDown & 2) != 0) mods |= java.awt.event.InputEvent.BUTTON3_DOWN_MASK;
+        if ((buttonsDown & 4) != 0) mods |= java.awt.event.InputEvent.BUTTON2_DOWN_MASK;
+        int dwheel = Mouse.getEventDWheel();
+        java.awt.EventQueue eq = java.awt.Toolkit.getDefaultToolkit().getSystemEventQueue();
+        if (btn >= 0) {
+          int id = state ? java.awt.event.MouseEvent.MOUSE_PRESSED : java.awt.event.MouseEvent.MOUSE_RELEASED;
+          if (state) buttonsDown |= (1 << btn);
+          else       buttonsDown &= ~(1 << btn);
+          eq.postEvent(new java.awt.event.MouseEvent(c, id, when, mods, x, y, 1, false, awtBtn));
+          if (!state) {
+            eq.postEvent(new java.awt.event.MouseEvent(c, java.awt.event.MouseEvent.MOUSE_CLICKED, when, mods, x, y, 1, false, awtBtn));
+          }
+        } else if (x != lastMouseX || y != lastMouseY) {
+          int id = buttonsDown != 0 ? java.awt.event.MouseEvent.MOUSE_DRAGGED : java.awt.event.MouseEvent.MOUSE_MOVED;
+          eq.postEvent(new java.awt.event.MouseEvent(c, id, when, mods, x, y, 0, false));
+          lastMouseX = x;
+          lastMouseY = y;
+        }
+        if (dwheel != 0) {
+          eq.postEvent(new java.awt.event.MouseWheelEvent(c, java.awt.event.MouseWheelEvent.MOUSE_WHEEL, when, mods, x, y, 0, false,
+              java.awt.event.MouseWheelEvent.WHEEL_UNIT_SCROLL, Math.abs(dwheel / 120), dwheel < 0 ? 1 : -1));
+        }
+      }
+      private void dispatchKey(Canvas c) {
+        int lwjglKey = Keyboard.getEventKey();
+        boolean state = Keyboard.getEventKeyState();
+        char ch = Keyboard.getEventCharacter();
+        long when = System.currentTimeMillis();
+        int awtKey = lwjglKeyToAwt(lwjglKey);
+        int id = state ? java.awt.event.KeyEvent.KEY_PRESSED : java.awt.event.KeyEvent.KEY_RELEASED;
+        java.awt.EventQueue eq = java.awt.Toolkit.getDefaultToolkit().getSystemEventQueue();
+        eq.postEvent(new java.awt.event.KeyEvent(c, id, when, 0, awtKey,
+            ch == 0 ? java.awt.event.KeyEvent.CHAR_UNDEFINED : ch));
+        if (state && ch != 0) {
+          eq.postEvent(new java.awt.event.KeyEvent(c, java.awt.event.KeyEvent.KEY_TYPED, when, 0,
+              java.awt.event.KeyEvent.VK_UNDEFINED, ch));
+        }
+      }
+    }, "void-client-input-pump");
+    this.inputPump.setDaemon(true);
+    this.inputPump.start();
+  }
+
+  private void stopInputPump() {
+    this.inputPumpRunning = false;
+    if (this.inputPump != null) {
+      this.inputPump.interrupt();
+      this.inputPump = null;
+    }
+    try { if (Mouse.isCreated()) Mouse.destroy(); } catch (Throwable ignored) {}
+    try { if (Keyboard.isCreated()) Keyboard.destroy(); } catch (Throwable ignored) {}
+  }
+
+  // Best-effort mapping from a small subset of LWJGL key codes to AWT VK_* values.
+  // The obfuscated client only checks the common keys (movement, function keys,
+  // chat input); covering everything LWJGL exposes is unnecessary.
+  private static int lwjglKeyToAwt(int k) {
+    switch (k) {
+      case Keyboard.KEY_RETURN: return java.awt.event.KeyEvent.VK_ENTER;
+      case Keyboard.KEY_ESCAPE: return java.awt.event.KeyEvent.VK_ESCAPE;
+      case Keyboard.KEY_BACK: return java.awt.event.KeyEvent.VK_BACK_SPACE;
+      case Keyboard.KEY_TAB: return java.awt.event.KeyEvent.VK_TAB;
+      case Keyboard.KEY_SPACE: return java.awt.event.KeyEvent.VK_SPACE;
+      case Keyboard.KEY_LSHIFT: case Keyboard.KEY_RSHIFT: return java.awt.event.KeyEvent.VK_SHIFT;
+      case Keyboard.KEY_LCONTROL: case Keyboard.KEY_RCONTROL: return java.awt.event.KeyEvent.VK_CONTROL;
+      case Keyboard.KEY_LMENU: case Keyboard.KEY_RMENU: return java.awt.event.KeyEvent.VK_ALT;
+      case Keyboard.KEY_UP: return java.awt.event.KeyEvent.VK_UP;
+      case Keyboard.KEY_DOWN: return java.awt.event.KeyEvent.VK_DOWN;
+      case Keyboard.KEY_LEFT: return java.awt.event.KeyEvent.VK_LEFT;
+      case Keyboard.KEY_RIGHT: return java.awt.event.KeyEvent.VK_RIGHT;
+      case Keyboard.KEY_HOME: return java.awt.event.KeyEvent.VK_HOME;
+      case Keyboard.KEY_END: return java.awt.event.KeyEvent.VK_END;
+      case Keyboard.KEY_PRIOR: return java.awt.event.KeyEvent.VK_PAGE_UP;
+      case Keyboard.KEY_NEXT: return java.awt.event.KeyEvent.VK_PAGE_DOWN;
+      case Keyboard.KEY_DELETE: return java.awt.event.KeyEvent.VK_DELETE;
+      case Keyboard.KEY_INSERT: return java.awt.event.KeyEvent.VK_INSERT;
+      case Keyboard.KEY_F1: return java.awt.event.KeyEvent.VK_F1;
+      case Keyboard.KEY_F2: return java.awt.event.KeyEvent.VK_F2;
+      case Keyboard.KEY_F3: return java.awt.event.KeyEvent.VK_F3;
+      case Keyboard.KEY_F4: return java.awt.event.KeyEvent.VK_F4;
+      case Keyboard.KEY_F5: return java.awt.event.KeyEvent.VK_F5;
+      case Keyboard.KEY_F6: return java.awt.event.KeyEvent.VK_F6;
+      case Keyboard.KEY_F7: return java.awt.event.KeyEvent.VK_F7;
+      case Keyboard.KEY_F8: return java.awt.event.KeyEvent.VK_F8;
+      case Keyboard.KEY_F9: return java.awt.event.KeyEvent.VK_F9;
+      case Keyboard.KEY_F10: return java.awt.event.KeyEvent.VK_F10;
+      case Keyboard.KEY_F11: return java.awt.event.KeyEvent.VK_F11;
+      case Keyboard.KEY_F12: return java.awt.event.KeyEvent.VK_F12;
+      default:
+        // LWJGL letter / digit codes are USB-HID-derived; the AWT VK_* codes
+        // for ASCII letters/digits coincide with the uppercase character.
+        char ch = Keyboard.getKeyName(k).length() == 1 ? Keyboard.getKeyName(k).charAt(0) : 0;
+        if (ch >= 'A' && ch <= 'Z') return ch;
+        if (ch >= '0' && ch <= '9') return ch;
+        return java.awt.event.KeyEvent.VK_UNDEFINED;
+    }
   }
 
   public final boolean setSurface(long var1) {
@@ -241,6 +391,7 @@ public class OpenGL {
   }
 
   public final void release() {
+    stopInputPump();
     if (this.displayCreated) {
       try {
         runOnEDT(new Runnable() {
