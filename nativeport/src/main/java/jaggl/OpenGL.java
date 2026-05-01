@@ -476,18 +476,26 @@ public class OpenGL {
 
   public static final String glGetString(int var0) { return GL11.glGetString(var0); }
 
+  // LWJGL 2's glGetFloat / glGetInteger validates remaining() >= 16 regardless of
+  // how many values the pname actually returns (some pnames produce up to a 4x4
+  // matrix or a 16-int viewport array). Always pad to 16 elements; copy back only
+  // the slice the caller asked for.
   public static final void glGetFloatv(int var0, float[] var1, int var2) {
-    int len = var1.length - var2;
-    FloatBuffer buf = BufferUtils.createFloatBuffer(len);
+    int requested = var1.length - var2;
+    int padded = Math.max(requested, 16);
+    FloatBuffer buf = BufferUtils.createFloatBuffer(padded);
     GL11.glGetFloat(var0, buf);
-    buf.get(var1, var2, len);
+    buf.position(0);
+    buf.get(var1, var2, requested);
   }
 
   public static final void glGetIntegerv(int var0, int[] var1, int var2) {
-    int len = var1.length - var2;
-    IntBuffer buf = BufferUtils.createIntBuffer(len);
+    int requested = var1.length - var2;
+    int padded = Math.max(requested, 16);
+    IntBuffer buf = BufferUtils.createIntBuffer(padded);
     GL11.glGetInteger(var0, buf);
-    buf.get(var1, var2, len);
+    buf.position(0);
+    buf.get(var1, var2, requested);
   }
 
   // --- Display lists ---
