@@ -567,8 +567,41 @@ public class OpenGL {
   }
 
   // VBO-relative offset path: LWJGL 2 has the long-overload directly.
+  // glDrawElements with a long argument is overloaded:
+  //  * VBO-relative byte offset (when GL_ELEMENT_ARRAY_BUFFER is bound)
+  //  * synthetic NativeHeap handle pointing at a client-side index array
+  // LWJGL 2's GL11.glDrawElements(int,int,int,long) hard-fails with
+  // "Cannot use offsets when Element Array Buffer Object is disabled" if the
+  // long is interpreted as a VBO offset but no EBO is bound. Resolve the
+  // synthetic handle first; if it lookups to a real ByteBuffer, route through
+  // the typed Buffer overload (client-side path). Otherwise fall through to
+  // the long-offset overload (VBO path).
   public static final void glDrawElements(int var0, int var1, int var2, long var3) {
-    GL11.glDrawElements(var0, var1, var2, var3);
+    ByteBuffer src = NativeHeap.lookupBuffer(var3);
+    if (src == null) {
+      GL11.glDrawElements(var0, var1, var2, var3);
+      return;
+    }
+    ByteBuffer dup = src.duplicate();
+    dup.order(java.nio.ByteOrder.nativeOrder());
+    dup.position(0);
+    switch (var2) {
+      case GL11.GL_UNSIGNED_BYTE:
+        dup.limit(var1);
+        GL11.glDrawElements(var0, dup);
+        break;
+      case GL11.GL_UNSIGNED_SHORT:
+        dup.limit(var1 * 2);
+        GL11.glDrawElements(var0, dup.asShortBuffer());
+        break;
+      case GL11.GL_UNSIGNED_INT:
+        dup.limit(var1 * 4);
+        GL11.glDrawElements(var0, dup.asIntBuffer());
+        break;
+      default:
+        // Unknown index type — let LWJGL produce its native error message.
+        GL11.glDrawElements(var0, var1, var2, var3);
+    }
   }
 
   public static final void glTexCoordPointer(int var0, int var1, int var2, long var3) {
