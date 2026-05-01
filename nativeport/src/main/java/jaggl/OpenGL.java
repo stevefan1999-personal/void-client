@@ -55,19 +55,17 @@ public class OpenGL {
   // and point org.lwjgl.librarypath at the temp dir BEFORE LWJGL is touched.
   private static void extractNatives() {
     boolean cheerpj = isCheerpJ();
-    boolean alreadyOnPath = hasLwjglOnLibraryPath();
     System.out.println("[jaggl] extractNatives: cheerpj=" + cheerpj
-        + " alreadyOnPath=" + alreadyOnPath
         + " os.name=" + System.getProperty("os.name")
         + " os.arch=" + System.getProperty("os.arch"));
-    // Skip if (a) we are running under CheerpJ — every signal we can think
-    // of — or (b) java.library.path already contains a viable lwjgl native.
-    // Reason: cheerpjInit bootstraps java.library.path=/app/lwjgl/libraries/
-    // with a Linux liblwjgl.so ready for ELF→WASM recompilation; if our
-    // temp-dir extraction also sets org.lwjgl.librarypath, LWJGL 2's Sys
-    // checks our (broken) path first and never falls through to CheerpJ's.
-    if (cheerpj || alreadyOnPath) {
-      System.out.println("[jaggl] extractNatives: skipping (already provisioned)");
+    // Only skip under CheerpJ. The previous "skip when lwjgl is already on
+    // java.library.path" heuristic mis-fired when some unrelated dir on a
+    // user's huge PATH happened to contain any lwjgl{,64}.{dll,so,dylib}
+    // stub — extraction was skipped, our fat-jar natives never landed in a
+    // location LWJGL Sys could find, and System.loadLibrary("lwjgl64")
+    // failed with "no lwjgl64 in java.library.path".
+    if (cheerpj) {
+      System.out.println("[jaggl] extractNatives: skipping under CheerpJ");
       return;
     }
     try {
