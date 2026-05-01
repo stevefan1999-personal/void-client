@@ -551,10 +551,15 @@ public class OpenGL {
   }
 
   // glTexImage* with null pixels: legal in GL, allocates storage with no data.
-  // LWJGL 2 has a long-overload that accepts 0L for the same effect.
+  // LWJGL 2's long-overload throws OpenGLException("Cannot use offsets when
+  // Pixel Unpack Buffer Object is disabled") when no PBO is bound, so we can't
+  // pass 0L for the "allocate-only" case. Instead, allocate an empty direct
+  // ByteBuffer sized for the worst-case texel count (width*height*depth*4 bytes
+  // for 2D/3D, width*4 for 1D) and let LWJGL upload it as zeroed data.
   public static final void glTexImage1Dub(int var0, int var1, int var2, int var3, int var4, int var5, int var6, byte[] var7, int var8) {
     if (var7 == null) {
-      GL11.glTexImage1D(var0, var1, var2, var3, var4, var5, var6, 0L);
+      ByteBuffer empty = BufferUtils.createByteBuffer(Math.max(var3 * 4, 4));
+      GL11.glTexImage1D(var0, var1, var2, var3, var4, var5, var6, empty);
     } else {
       GL11.glTexImage1D(var0, var1, var2, var3, var4, var5, var6, slice(var7, var8));
     }
@@ -562,21 +567,24 @@ public class OpenGL {
 
   public static final void glTexImage2Df(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, float[] var8, int var9) {
     if (var8 == null) {
-      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, 0L);
+      FloatBuffer empty = BufferUtils.createFloatBuffer(Math.max(var3 * var4 * 4, 4));
+      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, empty);
     } else {
       GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, slice(var8, var9));
     }
   }
   public static final void glTexImage2Di(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, int[] var8, int var9) {
     if (var8 == null) {
-      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, 0L);
+      IntBuffer empty = BufferUtils.createIntBuffer(Math.max(var3 * var4, 4));
+      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, empty);
     } else {
       GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, slice(var8, var9));
     }
   }
   public static final void glTexImage2Dub(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, byte[] var8, int var9) {
     if (var8 == null) {
-      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, 0L);
+      ByteBuffer empty = BufferUtils.createByteBuffer(Math.max(var3 * var4 * 4, 4));
+      GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, empty);
     } else {
       GL11.glTexImage2D(var0, var1, var2, var3, var4, var5, var6, var7, slice(var8, var9));
     }
@@ -584,7 +592,8 @@ public class OpenGL {
 
   public static final void glTexImage3Dub(int var0, int var1, int var2, int var3, int var4, int var5, int var6, int var7, int var8, byte[] var9, int var10) {
     if (var9 == null) {
-      GL12.glTexImage3D(var0, var1, var2, var3, var4, var5, var6, var7, var8, 0L);
+      ByteBuffer empty = BufferUtils.createByteBuffer(Math.max(var3 * var4 * var5 * 4, 4));
+      GL12.glTexImage3D(var0, var1, var2, var3, var4, var5, var6, var7, var8, empty);
     } else {
       GL12.glTexImage3D(var0, var1, var2, var3, var4, var5, var6, var7, var8, slice(var9, var10));
     }
