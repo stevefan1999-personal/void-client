@@ -185,41 +185,62 @@ class Class258_Sub3 extends Class258 {
         anInt8546++;
         if (i != -5901) anInt8550 = 83;
         if (is == null) throw new RuntimeException("");
-        // Decode pipeline: prefer Toolkit.createImage(byte[]) because it produces the
-        // specific YCbCr → RGB conversion the Jagex cache art expects (no ICC profile
-        // correction, no per-channel gamma).  When that path fails — JDK 21+'s tightened
-        // sun.awt.image.JPEGImageDecoder throws ImageFormatException for CMYK / YCCK /
-        // grayscale-with-alpha JPEGs that older JDKs accepted — fall through to
-        // javax.imageio.ImageIO.read so the cache load still succeeds rather than
-        // crashing the cache loader thread.
-        for (; ; ) {
-            try {
-                Image image = Toolkit.getDefaultToolkit().createImage(is);
-                MediaTracker mediatracker = new MediaTracker(Class79.aClient1367);
-                mediatracker.addImage(image, 0);
-                mediatracker.waitForAll();
-                int i_58_ = image.getWidth(Class79.aClient1367);
-                int i_59_ = image.getHeight(Class79.aClient1367);
-                if (!mediatracker.isErrorAny() && i_58_ > 0 && i_59_ > 0) {
-                    int[] is_60_ = new int[i_59_ * i_58_];
-                    PixelGrabber pixelgrabber = new PixelGrabber(image, 0, 0, i_58_, i_59_, is_60_, 0, i_58_);
-                    pixelgrabber.grabPixels();
-                    return Class348_Sub8.aHa6654.method3662(i_58_, is_60_, (byte) 94, 0, i_58_, i_59_);
-                }
-                break; // Toolkit reported error — fall through to ImageIO fallback.
-            } catch (InterruptedException interruptedexception) {
-                /* retry on spurious wake */
-            }
-        }
+        // Decode JPEG via javax.imageio's raw raster path — bypasses both:
+        //   - sun.awt.image.JPEGImageDecoder (the legacy Toolkit pipeline) which on
+        //     JDK 21+ throws ImageFormatException("Unsupported color conversion request")
+        //     for many of Jagex's cache JPEGs and spams stderr from the ImageFetcher
+        //     thread before the caller's catch block sees the failure.
+        //   - BufferedImage's automatic ICC profile correction which shifts the colours
+        //     away from what the original Toolkit pipeline produced (no ICC honoured,
+        //     fixed JFIF YCbCr → RGB matrix).
+        // readRaster() returns the JPEG's native components untouched; we then apply the
+        // exact JFIF matrix the legacy decoder used so loading-screen and texture colours
+        // match the original look.
         try {
-            java.awt.image.BufferedImage img = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(is));
-            if (img == null) throw new RuntimeException("");
-            int width = img.getWidth();
-            int height = img.getHeight();
-            if (width <= 0 || height <= 0) throw new RuntimeException("");
-            int[] pixels = new int[width * height];
-            img.getRGB(0, 0, width, height, pixels, 0, width);
-            return Class348_Sub8.aHa6654.method3662(width, pixels, (byte) 94, 0, width, height);
+            javax.imageio.stream.ImageInputStream iis =
+                javax.imageio.ImageIO.createImageInputStream(new java.io.ByteArrayInputStream(is));
+            if (iis == null) throw new RuntimeException("");
+            javax.imageio.ImageReader reader;
+            java.util.Iterator<javax.imageio.ImageReader> readers =
+                javax.imageio.ImageIO.getImageReadersByFormatName("jpeg");
+            if (!readers.hasNext()) throw new RuntimeException("no jpeg reader");
+            reader = readers.next();
+            try {
+                reader.setInput(iis, true, true);
+                java.awt.image.Raster raster = reader.readRaster(0, null);
+                int width = raster.getWidth();
+                int height = raster.getHeight();
+                if (width <= 0 || height <= 0) throw new RuntimeException("");
+                int bands = raster.getNumBands();
+                int[] pixel = new int[bands];
+                int[] argb = new int[width * height];
+                for (int y = 0; y < height; y++) {
+                    int row = y * width;
+                    for (int x = 0; x < width; x++) {
+                        raster.getPixel(x, y, pixel);
+                        int r, g, b;
+                        if (bands >= 3) {
+                            // Standard JFIF YCbCr → RGB; matches sun.awt.image.JPEGImageDecoder.
+                            int Y = pixel[0];
+                            int Cb = pixel[1] - 128;
+                            int Cr = pixel[2] - 128;
+                            r = Y + ((1436 * Cr) >> 10);                        //  ≈ 1.402
+                            g = Y - ((352 * Cb + 731 * Cr) >> 10);              // -0.344 / -0.714
+                            b = Y + ((1815 * Cb) >> 10);                        //  ≈ 1.772
+                        } else {
+                            r = g = b = pixel[0];
+                        }
+                        if (r < 0) r = 0; else if (r > 0xFF) r = 0xFF;
+                        if (g < 0) g = 0; else if (g > 0xFF) g = 0xFF;
+                        if (b < 0) b = 0; else if (b > 0xFF) b = 0xFF;
+                        argb[row + x] = 0xFF000000 | (r << 16) | (g << 8) | b;
+                    }
+                }
+                return Class348_Sub8.aHa6654.method3662(width, argb, (byte) 94, 0, width, height);
+            } finally {
+                reader.dispose();
+                iis.close();
+            }
         } catch (java.io.IOException ioexception) {
             throw new RuntimeException(ioexception);
         }
