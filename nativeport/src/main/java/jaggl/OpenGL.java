@@ -91,10 +91,20 @@ public class OpenGL {
    */
   public static Canvas createSurfaceCanvas(Component component) {
     try {
-      return new AWTGLCanvas(new PixelFormat(24, 8, 24, 0, 0)) {
+      AWTGLCanvas canvas = new AWTGLCanvas(new PixelFormat(24, 8, 24, 0, 0)) {
         private static final long serialVersionUID = 1L;
         @Override protected void paintGL() { /* game thread renders */ }
+        @Override public void update(java.awt.Graphics g) { /* swallow */ }
       };
+      // Suppress OS-level paint events. AWTGLCanvas.paint() is final and
+      // unconditionally calls context.makeCurrent() — when the game thread
+      // already holds the context (the normal steady state), every EDT paint
+      // throws "Thread X already has the context current". setIgnoreRepaint
+      // tells AWT to drop OS-driven paint requests (window expose, resize,
+      // damage). The game thread still drives all rendering via the explicit
+      // makeCurrent / swapBuffers cycle.
+      canvas.setIgnoreRepaint(true);
+      return canvas;
     } catch (LWJGLException e) {
       throw new RuntimeException("jaggl.OpenGL.createSurfaceCanvas failed", e);
     }
@@ -206,14 +216,13 @@ public class OpenGL {
 
   public final void swapBuffers() {
     if (glCanvas == null) return;
-    try {
-      glCanvas.swapBuffers();
-      // Release after every swap so EDT auto-paints (which call makeCurrent
-      // before paintGL) don't throw "Thread X already has the context current".
-      // The obfuscated client's per-frame loop calls b() (= makeCurrent) at
-      // the top of each frame anyway, so reacquisition is implicit.
-      glCanvas.releaseContext();
-    } catch (LWJGLException ignored) {}
+    try { glCanvas.swapBuffers(); } catch (LWJGLException ignored) {}
+    // Do NOT release the context here. The obfuscated client makes GL calls
+    // BEFORE its per-frame b() (e.g., client.method116 → ha_Sub2.KA → glEnable
+    // during scene-prep), so dropping the context between swap and the next
+    // b() crashes the game thread with "No OpenGL context found in the
+    // current thread". EDT auto-paint is already silenced via
+    // canvas.setIgnoreRepaint(true) in createSurfaceCanvas.
   }
 
   // AWT layout drives the canvas size; the obfuscated client picks up new
