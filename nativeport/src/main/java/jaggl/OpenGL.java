@@ -379,19 +379,21 @@ public class OpenGL {
   public static final void glGetFloatv(int var0, float[] var1, int var2) {
     if (var2 == 0) {
       GL11.glGetFloatv(var0, var1);
-    } else {
-      if (var2 == 0) GL11.glGetFloatv(var0, var1);
-      else GL11.glGetFloatv(var0, java.util.Arrays.copyOfRange(var1, var2, var1.length));
+      return;
     }
+    float[] tmp = new float[var1.length - var2];
+    GL11.glGetFloatv(var0, tmp);
+    System.arraycopy(tmp, 0, var1, var2, tmp.length);
   }
 
   public static final void glGetIntegerv(int var0, int[] var1, int var2) {
     if (var2 == 0) {
       GL11.glGetIntegerv(var0, var1);
-    } else {
-      if (var2 == 0) GL11.glGetIntegerv(var0, var1);
-      else GL11.glGetIntegerv(var0, java.util.Arrays.copyOfRange(var1, var2, var1.length));
+      return;
     }
+    int[] tmp = new int[var1.length - var2];
+    GL11.glGetIntegerv(var0, tmp);
+    System.arraycopy(tmp, 0, var1, var2, tmp.length);
   }
 
   // --- Display lists ---
@@ -587,43 +589,45 @@ public class OpenGL {
   }
 
   public static final void glGetTexImageub(int var0, int var1, int var2, int var3, byte[] var4, int var5) {
-    int __len_bb = var4.length - var5;
-
-    java.nio.ByteBuffer __buf_bb = org.lwjgl.system.MemoryUtil.memAlloc(__len_bb);
-
-    try { __buf_bb.put(var4, var5, __len_bb); __buf_bb.flip();
-
-      GL11.glGetTexImage(var0, var1, var2, var3, __buf_bb);
-
-    } finally { org.lwjgl.system.MemoryUtil.memFree(__buf_bb); }
+    int len = var4.length - var5;
+    if (len <= 0) return;
+    ByteBuffer buf = MemoryUtil.memAlloc(len);
+    try {
+      GL11.glGetTexImage(var0, var1, var2, var3, buf);
+      buf.get(var4, var5, len);
+    } finally {
+      MemoryUtil.memFree(buf);
+    }
   }
   public static final void glGetTexImagei(int var0, int var1, int var2, int var3, int[] var4, int var5) {
     if (var5 == 0) {
       GL11.glGetTexImage(var0, var1, var2, var3, var4);
-    } else {
-      if (var5 == 0) GL11.glGetTexImage(var0, var1, var2, var3, var4);
-      else GL11.glGetTexImage(var0, var1, var2, var3, java.util.Arrays.copyOfRange(var4, var5, var4.length));
+      return;
     }
+    int[] tmp = new int[var4.length - var5];
+    GL11.glGetTexImage(var0, var1, var2, var3, tmp);
+    System.arraycopy(tmp, 0, var4, var5, tmp.length);
   }
 
   public static final void glReadPixelsi(int var0, int var1, int var2, int var3, int var4, int var5, int[] var6, int var7) {
     if (var7 == 0) {
       GL11.glReadPixels(var0, var1, var2, var3, var4, var5, var6);
-    } else {
-      if (var7 == 0) GL11.glReadPixels(var0, var1, var2, var3, var4, var5, var6);
-      else GL11.glReadPixels(var0, var1, var2, var3, var4, var5, java.util.Arrays.copyOfRange(var6, var7, var6.length));
+      return;
     }
+    int[] tmp = new int[var6.length - var7];
+    GL11.glReadPixels(var0, var1, var2, var3, var4, var5, tmp);
+    System.arraycopy(tmp, 0, var6, var7, tmp.length);
   }
   public static final void glReadPixelsub(int var0, int var1, int var2, int var3, int var4, int var5, byte[] var6, int var7) {
-    int __len_bb = var6.length - var7;
-
-    java.nio.ByteBuffer __buf_bb = org.lwjgl.system.MemoryUtil.memAlloc(__len_bb);
-
-    try { __buf_bb.put(var6, var7, __len_bb); __buf_bb.flip();
-
-      GL11.glReadPixels(var0, var1, var2, var3, var4, var5, __buf_bb);
-
-    } finally { org.lwjgl.system.MemoryUtil.memFree(__buf_bb); }
+    int len = var6.length - var7;
+    if (len <= 0) return;
+    ByteBuffer buf = MemoryUtil.memAlloc(len);
+    try {
+      GL11.glReadPixels(var0, var1, var2, var3, var4, var5, buf);
+      buf.get(var6, var7, len);
+    } finally {
+      MemoryUtil.memFree(buf);
+    }
   }
   public static final void glDrawPixelsi(int var0, int var1, int var2, int var3, int[] var4, int var5) {
     if (var5 == 0) {
@@ -749,9 +753,11 @@ public class OpenGL {
   public static final void glGetObjectParameterivARB(long var0, int var2, int[] var3, int var4) {
     if (var4 == 0) {
       ARBShaderObjects.glGetObjectParameterivARB((int) var0, var2, var3);
-    } else {
-      ARBShaderObjects.glGetObjectParameterivARB((int) var0, var2, java.util.Arrays.copyOfRange(var3, var4, var3.length));
+      return;
     }
+    int[] tmp = new int[var3.length - var4];
+    ARBShaderObjects.glGetObjectParameterivARB((int) var0, var2, tmp);
+    System.arraycopy(tmp, 0, var3, var4, tmp.length);
   }
   public static final void glGetInfoLogARB(long var0, int var2, int[] var3, int var4, byte[] var5, int var6) {
     int logLen = var5.length - var6;
@@ -796,8 +802,13 @@ public class OpenGL {
     else ARBVertexProgram.glProgramLocalParameter4fvARB(var0, var1, java.util.Arrays.copyOfRange(var2, var3, var2.length));
   }
   public static final void glGetProgramivARB(int var0, int var1, int[] var2, int var3) {
-    if (var3 == 0) ARBVertexProgram.glGetProgramivARB(var0, var1, var2);
-    else ARBVertexProgram.glGetProgramivARB(var0, var1, java.util.Arrays.copyOfRange(var2, var3, var2.length));
+    if (var3 == 0) {
+      ARBVertexProgram.glGetProgramivARB(var0, var1, var2);
+      return;
+    }
+    int[] tmp = new int[var2.length - var3];
+    ARBVertexProgram.glGetProgramivARB(var0, var1, tmp);
+    System.arraycopy(tmp, 0, var2, var3, tmp.length);
   }
 
   // --- ARB draw buffers (multiple render targets) ---
