@@ -236,22 +236,28 @@ public class OpenGL {
       public void run() {
         while (inputPumpRunning) {
           try {
-            // Mouse.poll() / Keyboard.poll() are non-blocking; sleep keeps the
-            // pump from spinning hot. The obfuscated client polls input from
-            // its game loop at ~50ms intervals, so 5ms here is plenty.
+            if (Display.isCloseRequested()) {
+              System.exit(0);
+            }
             while (Mouse.next()) dispatchMouse(canvas);
             while (Keyboard.next()) dispatchKey(canvas);
             Thread.sleep(5);
           } catch (InterruptedException ie) {
             return;
           } catch (Throwable t) {
-            // never let the pump die from a transient AWT exception
+            /* never let the pump die from a transient AWT exception */
           }
         }
       }
+      // Direct-invoke listener bypass: AWT's EventQueue.postEvent silently drops
+      // KeyEvents whose target component isn't focus-owner / isn't showing — and
+      // Canvas_Sub1 is hidden because the JFrame is hidden. Fetch the registered
+      // listener arrays at dispatch time and call them directly so the obfuscated
+      // client's handlers (Class346_Sub1 KeyListener, Class373_Sub1/2 Mouse
+      // listeners) fire regardless of focus / visibility state.
       private void dispatchMouse(Canvas c) {
         int x = Mouse.getEventX();
-        int y = c.getHeight() - Mouse.getEventY() - 1;  // LWJGL is GL-style (y up); AWT is window-style (y down)
+        int y = c.getHeight() - Mouse.getEventY() - 1;
         int btn = Mouse.getEventButton();
         boolean state = Mouse.getEventButtonState();
         long when = System.currentTimeMillis();
@@ -264,24 +270,45 @@ public class OpenGL {
         if ((buttonsDown & 2) != 0) mods |= java.awt.event.InputEvent.BUTTON3_DOWN_MASK;
         if ((buttonsDown & 4) != 0) mods |= java.awt.event.InputEvent.BUTTON2_DOWN_MASK;
         int dwheel = Mouse.getEventDWheel();
-        java.awt.EventQueue eq = java.awt.Toolkit.getDefaultToolkit().getSystemEventQueue();
         if (btn >= 0) {
           int id = state ? java.awt.event.MouseEvent.MOUSE_PRESSED : java.awt.event.MouseEvent.MOUSE_RELEASED;
           if (state) buttonsDown |= (1 << btn);
           else       buttonsDown &= ~(1 << btn);
-          eq.postEvent(new java.awt.event.MouseEvent(c, id, when, mods, x, y, 1, false, awtBtn));
+          java.awt.event.MouseEvent ev = new java.awt.event.MouseEvent(c, id, when, mods, x, y, 1, false, awtBtn);
+          fireMouse(c, ev);
           if (!state) {
-            eq.postEvent(new java.awt.event.MouseEvent(c, java.awt.event.MouseEvent.MOUSE_CLICKED, when, mods, x, y, 1, false, awtBtn));
+            fireMouse(c, new java.awt.event.MouseEvent(c, java.awt.event.MouseEvent.MOUSE_CLICKED, when, mods, x, y, 1, false, awtBtn));
           }
         } else if (x != lastMouseX || y != lastMouseY) {
           int id = buttonsDown != 0 ? java.awt.event.MouseEvent.MOUSE_DRAGGED : java.awt.event.MouseEvent.MOUSE_MOVED;
-          eq.postEvent(new java.awt.event.MouseEvent(c, id, when, mods, x, y, 0, false));
+          fireMouseMotion(c, new java.awt.event.MouseEvent(c, id, when, mods, x, y, 0, false));
           lastMouseX = x;
           lastMouseY = y;
         }
         if (dwheel != 0) {
-          eq.postEvent(new java.awt.event.MouseWheelEvent(c, java.awt.event.MouseWheelEvent.MOUSE_WHEEL, when, mods, x, y, 0, false,
-              java.awt.event.MouseWheelEvent.WHEEL_UNIT_SCROLL, Math.abs(dwheel / 120), dwheel < 0 ? 1 : -1));
+          java.awt.event.MouseWheelEvent we = new java.awt.event.MouseWheelEvent(c, java.awt.event.MouseWheelEvent.MOUSE_WHEEL, when, mods, x, y, 0, false,
+              java.awt.event.MouseWheelEvent.WHEEL_UNIT_SCROLL, Math.abs(dwheel / 120), dwheel < 0 ? 1 : -1);
+          for (java.awt.event.MouseWheelListener l : c.getMouseWheelListeners()) {
+            l.mouseWheelMoved(we);
+          }
+        }
+      }
+      private void fireMouse(Canvas c, java.awt.event.MouseEvent ev) {
+        for (java.awt.event.MouseListener l : c.getMouseListeners()) {
+          switch (ev.getID()) {
+            case java.awt.event.MouseEvent.MOUSE_PRESSED: l.mousePressed(ev); break;
+            case java.awt.event.MouseEvent.MOUSE_RELEASED: l.mouseReleased(ev); break;
+            case java.awt.event.MouseEvent.MOUSE_CLICKED: l.mouseClicked(ev); break;
+            case java.awt.event.MouseEvent.MOUSE_ENTERED: l.mouseEntered(ev); break;
+            case java.awt.event.MouseEvent.MOUSE_EXITED: l.mouseExited(ev); break;
+            default: break;
+          }
+        }
+      }
+      private void fireMouseMotion(Canvas c, java.awt.event.MouseEvent ev) {
+        for (java.awt.event.MouseMotionListener l : c.getMouseMotionListeners()) {
+          if (ev.getID() == java.awt.event.MouseEvent.MOUSE_DRAGGED) l.mouseDragged(ev);
+          else l.mouseMoved(ev);
         }
       }
       private void dispatchKey(Canvas c) {
@@ -290,13 +317,19 @@ public class OpenGL {
         char ch = Keyboard.getEventCharacter();
         long when = System.currentTimeMillis();
         int awtKey = lwjglKeyToAwt(lwjglKey);
-        int id = state ? java.awt.event.KeyEvent.KEY_PRESSED : java.awt.event.KeyEvent.KEY_RELEASED;
-        java.awt.EventQueue eq = java.awt.Toolkit.getDefaultToolkit().getSystemEventQueue();
-        eq.postEvent(new java.awt.event.KeyEvent(c, id, when, 0, awtKey,
-            ch == 0 ? java.awt.event.KeyEvent.CHAR_UNDEFINED : ch));
+        java.awt.event.KeyEvent ev = new java.awt.event.KeyEvent(c,
+            state ? java.awt.event.KeyEvent.KEY_PRESSED : java.awt.event.KeyEvent.KEY_RELEASED,
+            when, 0, awtKey,
+            ch == 0 ? java.awt.event.KeyEvent.CHAR_UNDEFINED : ch);
+        for (java.awt.event.KeyListener l : c.getKeyListeners()) {
+          if (state) l.keyPressed(ev); else l.keyReleased(ev);
+        }
         if (state && ch != 0) {
-          eq.postEvent(new java.awt.event.KeyEvent(c, java.awt.event.KeyEvent.KEY_TYPED, when, 0,
-              java.awt.event.KeyEvent.VK_UNDEFINED, ch));
+          java.awt.event.KeyEvent typed = new java.awt.event.KeyEvent(c, java.awt.event.KeyEvent.KEY_TYPED, when, 0,
+              java.awt.event.KeyEvent.VK_UNDEFINED, ch);
+          for (java.awt.event.KeyListener l : c.getKeyListeners()) {
+            l.keyTyped(typed);
+          }
         }
       }
     }, "void-client-input-pump");
