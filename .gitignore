@@ -112,3 +112,20 @@ hs_err_pid*
 .omc
 build/
 .vfox/
+
+# Reverse-engineering snapshot of CheerpJ's CDN-served runtime files.
+# Re-fetch from https://cjrtnc.leaningtech.com/4.3/ via the recipe in
+# docs/research/10-cheerpj-runtime-deep-dive.md when needed; do not
+# commit the binaries (Leaning Technologies proprietary).
+docs/research/cheerpj-rev/
+
+# Local debug screenshots dropped at repo root by Windows clipboard.
+{*-*-*-*-*}.png
+
+# Rust target dir for cheerpj-jni-rs-demo
+cheerpj-jni-rs-demo/target/
+
+# Browsercraft staged build outputs (rebuilt from :cube-sphere-demo +
+# :cheerpj-jni-rs-demo via gradle stage tasks).
+browsercraft/static/void/
+browsercraft/static/jni/

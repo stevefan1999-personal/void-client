@@ -1,0 +1,18 @@
+[package]
+name = "cheerpj-jni-demo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+# cdylib is the only crate-type that emits a wasm with our Java_*
+# exports preserved by name, which is what CheerpJ's JNI loader looks
+# up after wasmModule registration.
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

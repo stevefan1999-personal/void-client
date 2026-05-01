@@ -1,0 +1,17 @@
+# CheerpJ does not drive a `_start` entrypoint and we are not WASI; bypass
+# both. --export-dynamic surfaces our #[no_mangle] symbols (Java_*,
+# JNI_OnLoad_*) on the wasm export table where CheerpJ's JNI resolver
+# can find them. --gc-sections trims dead code aggressively (release
+# mode already enables LTO).
+[target.wasm32-unknown-unknown]
+rustflags = [
+  "-C", "link-arg=--no-entry",
+  "-C", "link-arg=--export-dynamic",
+  "-C", "link-arg=--gc-sections",
+  # Export the function table as `__indirect_function_table`. CheerpJ's
+  # JNI loader walks loaded libraries' tables to register native methods
+  # via WebAssembly.Table indirect calls; without a table export it
+  # logs "Missing import: JVM_UnloadLibrary" repeatedly and aborts the
+  # registration.
+  "-C", "link-arg=--export-table",
+]
