@@ -200,11 +200,32 @@ public class OpenGL {
     // Loader.java). CheerpJ ignores all of this — it intercepts at the JNI
     // boundary and renders inline regardless.
     try {
-      int width = Math.max(canvas.getWidth(), 1);
-      int height = Math.max(canvas.getHeight(), 1);
+      // canvas.getWidth/getHeight return 0 if the canvas hasn't been laid out
+      // yet (Loader hasn't packed the JFrame by the time the obfuscated client
+      // calls OpenGL.init).  Fall back to the canvas's preferred size, which
+      // Loader.openFrame sets via setPreferredSize(Dimension(765, 503)) — that
+      // matches the obfuscated client's expected drawable area.  Without this
+      // the LWJGL window opens at LWJGL's default size and the game renders
+      // a 765x503 patch in the bottom-left of a much larger window (OpenGL
+      // origin = bottom-left).
+      int width = canvas.getWidth();
+      int height = canvas.getHeight();
+      if (width <= 0 || height <= 0) {
+        java.awt.Dimension pref = canvas.getPreferredSize();
+        if (pref != null && pref.width > 0 && pref.height > 0) {
+          width = pref.width;
+          height = pref.height;
+        } else {
+          width = 765;
+          height = 503;
+        }
+      }
       Display.setDisplayMode(new DisplayMode(width, height));
       Display.setTitle("Void Client");
-      Display.setResizable(true);
+      // Non-resizable: the obfuscated client renders at a fixed canvas size
+      // and has no resize-handling code path; resizing the LWJGL window would
+      // produce the same misaligned-render artefact this fix targets.
+      Display.setResizable(false);
       Display.create(fmt);
       Display.releaseContext();
     } catch (LWJGLException e) {
