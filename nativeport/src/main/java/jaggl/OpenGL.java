@@ -37,6 +37,7 @@ import org.lwjgl.opengl.ARBShaderObjects;
 import org.lwjgl.opengl.ARBVertexBufferObject;
 import org.lwjgl.opengl.ARBVertexProgram;
 import org.lwjgl.opengl.Display;
+import org.lwjgl.opengl.DisplayMode;
 import org.lwjgl.opengl.EXTFramebufferBlit;
 import org.lwjgl.opengl.EXTFramebufferMultisample;
 import org.lwjgl.opengl.EXTFramebufferObject;
@@ -186,27 +187,26 @@ public class OpenGL {
       var6 > 0 ? var6 : 0,
       0
     );
-    // setParent must run on the EDT (it touches AWT internals); create + the
-    // initial releaseContext must run on the CALLING thread so the GL context
-    // becomes free to be made current from whichever thread the obfuscated
-    // client uses for rendering. Keeping create on the EDT pins the context
-    // to AWT-EventQueue-0 and Display.makeCurrent throws when the renderer
-    // thread later tries to attach.
+    // Earlier revisions called Display.setParent(canvas) to embed the GL context
+    // into the obfuscated client's AWT canvas. On JDK 21+ this is broken:
+    // Component.getPeer() and the AWT peer-reparenting model setParent depends on
+    // were removed in JDK 9, so the embedded HWND ends up blocking the parent
+    // JFrame's OS message pump entirely — the title bar stops repainting, alt-tab
+    // stops working, and the EDT freezes waiting for messages the LWJGL child
+    // HWND has already swallowed. Drop the embed model: LWJGL gets its own
+    // top-level window; the input pump bridges Mouse/Keyboard polls back to the
+    // supplied AWT canvas so the obfuscated client's listeners still fire; the
+    // Loader's JFrame hides itself when it detects Display is created (see
+    // Loader.java). CheerpJ ignores all of this — it intercepts at the JNI
+    // boundary and renders inline regardless.
     try {
-      runOnEDT(new Runnable() {
-        public void run() {
-          try {
-            Display.setParent(canvas);
-          } catch (LWJGLException e) {
-            throw new RuntimeException("init: Display.setParent failed", e);
-          }
-        }
-      });
+      int width = Math.max(canvas.getWidth(), 1);
+      int height = Math.max(canvas.getHeight(), 1);
+      Display.setDisplayMode(new DisplayMode(width, height));
+      Display.setTitle("Void Client");
+      Display.setResizable(true);
       Display.create(fmt);
       Display.releaseContext();
-    } catch (InvocationTargetException e) {
-      Throwable cause = e.getCause();
-      throw cause instanceof RuntimeException ? (RuntimeException) cause : new RuntimeException(cause);
     } catch (LWJGLException e) {
       throw new RuntimeException("init: Display.create failed", e);
     } catch (Exception e) {

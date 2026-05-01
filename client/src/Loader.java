@@ -136,9 +136,40 @@ public class Loader extends Applet {
             client var_client = new client();
             var_client.init();
             var_client.start();
+            watchForDisplay();
         } catch (Exception e) {
             e.printStackTrace();
         }
+    }
+
+    // The :nativeport jaggl.OpenGL replacement creates a standalone LWJGL window
+    // (Display.create() with no AWT parent) on JDK 21+ because Display.setParent
+    // is incompatible with the post-JDK-9 AWT peer model. Once that window is up,
+    // hide the loader's JFrame so the user sees only the LWJGL render surface.
+    // Done from a daemon poll thread because the obfuscated client doesn't expose
+    // a "GL ready" callback.
+    private void watchForDisplay() {
+        Thread watcher = new Thread(new Runnable() {
+            public void run() {
+                try {
+                    while (true) {
+                        if (org.lwjgl.opengl.Display.isCreated() && aJFrame2 != null && aJFrame2.isVisible()) {
+                            javax.swing.SwingUtilities.invokeLater(new Runnable() {
+                                public void run() { aJFrame2.setVisible(false); }
+                            });
+                            return;
+                        }
+                        Thread.sleep(100);
+                    }
+                } catch (InterruptedException ie) {
+                    /* shutdown */
+                } catch (Throwable t) {
+                    /* never let the watcher kill anything */
+                }
+            }
+        }, "void-client-display-watcher");
+        watcher.setDaemon(true);
+        watcher.start();
     }
 
     @Override
